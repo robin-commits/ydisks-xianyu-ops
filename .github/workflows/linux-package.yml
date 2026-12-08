@@ -30,7 +30,7 @@ jobs:
           cd "$RUNNER_TEMP/src/frontend"
           npm ci
           python3 -m unittest discover -s "$RUNNER_TEMP/src/packaging/selection"
-          npm test -- app/features/selection
+          npm test -- app/features/selection app/features/rules
           npm run typecheck
           npm run build
           cd "$GITHUB_WORKSPACE"
@@ -76,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create v1.1.0-ops.50 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Ydisks · 虚拟资料升温榜与 7 天试卖对比' \
-            --notes '新增近 3 天多卖家升温榜和 7 天试卖对比。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
+          gh release create v1.1.0-ops.51 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Ydisks · 付款发货默认使用发货模板' \
+            --notes '新建付款发货规则和追加内容默认使用发货模板。此版本包含近 3 天多卖家升温榜和 7 天试卖对比。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
             ydisks-linux-amd64.tar.gz SHA256SUMS
