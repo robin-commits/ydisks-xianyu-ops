@@ -36,21 +36,13 @@ jobs:
           tar -xzf ydisks-linux-amd64.tar.gz -C ../extracted
           sudo ../extracted/ydisks-linux-amd64/install.sh
           sudo python3 "$GITHUB_WORKSPACE/release/linux/smoke.py"
-          cd /opt/ydisks-xianyu-helper
-          sudo -u ydisks-xianyu-helper xvfb-run -a /usr/bin/python3 -I -B - <<'PY'
-          import runpy
-          from pathlib import Path
-          runtime = runpy.run_path("selection/cli_read.py", run_name="probe")
-          async def probe():
-              async with runtime["async_playwright"]() as p:
-                  executable, = Path("playwright-runtime/amd64/playwright-browsers").glob("chromium-*/**/chrome")
-                  browser = await p.chromium.launch(executable_path=str(executable.resolve()), headless=False)
-                  page = await browser.new_page()
-                  await page.set_content("<title>package-test</title>")
-                  assert await page.title() == "package-test"
-                  await browser.close()
-          runtime["asyncio"].run(probe())
-          PY
+          # Exercise the reader's real systemd, Xvfb, temporary profile and Chromium startup.
+          # An empty detail batch opens a browser without a platform account or network request.
+          echo '{"owner":"1","account":"fixture","cookie":"","mode":"detail_batch","ids":[]}' |
+            sudo systemd-run --quiet --wait --pipe --collect --uid=ydisks-xianyu-helper \
+              --working-directory=/opt/ydisks-xianyu-helper --property=PrivateTmp=yes \
+              /usr/bin/python3 -I -B selection/cli_read.py > "$RUNNER_TEMP/browser-result.json"
+          python3 -c 'import json,sys; result=json.load(open(sys.argv[1])); assert result == {"account":"fixture","payload":{"rows":[],"stopped":None}}, result' "$RUNNER_TEMP/browser-result.json"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-package
