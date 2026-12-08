@@ -4,6 +4,10 @@
 
 `overrides/` 收录定制或新增的源文件，沿用上游工程路径。`prepare.py` 取出上游固定提交 `d217a9734368ece7d17b5cbfab75f8e4c17d0903` 并应用这些文件，生成可编译的完整源码树。[上游项目](https://github.com/Christ9038/Ydisks-Xianyu-Helper)
 
+## 直接下载安装
+
+在 [GitHub Releases](https://github.com/robin-commits/ydisks-xianyu-ops/releases) 下载 Linux 安装包与 SHA256SUMS。适用于全新的 Ubuntu 24.04 LTS x86_64 云服务器，安装时会联网下载依赖。首次打开后设置自己的管理员密码，并绑定自己的闲鱼账号。[完整安装步骤](release/linux/安装说明.md)
+
 ## 构建 Linux amd64 版本
 
 在 macOS 或 Linux 上安装 Python 3、Git、tar、与上游 go.mod 兼容的 Go 工具链和 Node.js/npm。首次构建需要下载上游源码和项目依赖。目标源码目录须为新目录。

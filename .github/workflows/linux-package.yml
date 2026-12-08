@@ -1,0 +1,61 @@
+name: Linux installation package
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble pinned upstream and custom sources
+        run: python3 prepare.py "$RUNNER_TEMP/src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Compile frontend and Linux binaries
+        run: |
+          cd "$RUNNER_TEMP/src/frontend"
+          npm ci
+          npm run typecheck
+          npm run build
+          cd "$GITHUB_WORKSPACE"
+          bash release/linux/build.sh "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+      - name: Verify the downloadable archive on a fresh Ubuntu host
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir extracted
+          cd out
+          sha256sum -c SHA256SUMS
+          tar -xzf ydisks-linux-amd64.tar.gz -C ../extracted
+          sudo ../extracted/ydisks-linux-amd64/install.sh
+          sudo python3 "$GITHUB_WORKSPACE/release/linux/smoke.py"
+          cd /opt/ydisks-xianyu-helper
+          sudo -u ydisks-xianyu-helper xvfb-run -a /usr/bin/python3 -I -B - <<'PY'
+          import runpy
+          from pathlib import Path
+          runtime = runpy.run_path("selection/cli_read.py", run_name="probe")
+          async def probe():
+              async with runtime["async_playwright"]() as p:
+                  executable, = Path("playwright-runtime/amd64/playwright-browsers").glob("chromium-*/**/chrome")
+                  browser = await p.chromium.launch(executable_path=str(executable.resolve()), headless=False)
+                  page = await browser.new_page()
+                  await page.set_content("<title>package-test</title>")
+                  assert await page.title() == "package-test"
+                  await browser.close()
+          runtime["asyncio"].run(probe())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: |
+            ${{ runner.temp }}/out/ydisks-linux-amd64.tar.gz
+            ${{ runner.temp }}/out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
