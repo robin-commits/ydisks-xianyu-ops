@@ -1,0 +1,12 @@
+[Unit]
+Description=Ydisks on-demand selection browser
+[Socket]
+ListenStream=/run/ydisks-selection-browser.sock
+SocketUser=ydisks-xianyu-helper
+SocketGroup=ydisks-xianyu-helper
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

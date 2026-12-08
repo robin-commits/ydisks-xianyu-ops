@@ -1,0 +1,20 @@
+[Unit]
+Description=Ydisks selection browser request
+[Service]
+User=ydisks-xianyu-helper
+Group=ydisks-xianyu-helper
+WorkingDirectory=/opt/ydisks-xianyu-helper
+EnvironmentFile=/opt/ydisks-xianyu-helper/config/config.env
+ExecStart=/opt/ydisks-xianyu-helper/selection/selection-read
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+PrivateTmp=true
+MemoryHigh=600M
+MemoryMax=704M
+MemorySwapMax=64M
+RuntimeMaxSec=480
+TimeoutStopSec=5
+KillMode=control-group
+UMask=0077
+Nice=5
