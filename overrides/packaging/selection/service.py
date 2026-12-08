@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from contextlib import closing, contextmanager
 import discovery
 import heat_history
+import trials
 from market import (CATEGORIES, LEGACY_TOPICS, DEFAULT, ITEM, BatchTimeout, PlatformStop, STOP_REASONS, product, read_platform, resolve, strategy,
                     file_evidence, select_candidates, card_signature, recently_checked, rank, search_wants, within_price)
 
@@ -64,6 +65,7 @@ def setup():
                         cache_detail(conn,uid,account,item)
         conn.executescript(discovery.SCHEMA)
         conn.executescript(heat_history.SCHEMA)
+        conn.execute(trials.SCHEMA)
 
         # 升级时只转换一次旧排期，保留原来的星期、价格及触发记录。
         if conn.execute('PRAGMA user_version').fetchone()[0] == 0:
@@ -194,14 +196,15 @@ def state(conn,uid):
     options = json.loads(pref[0]) if pref else {}
     if 'topics' not in options:
         options['topics'] = list(CATEGORIES)
-    return dict(options=strategy(options),schedules=schedules,manual_search=search_job,prior_page=visible_job(prior_page),
+    options = strategy(options)
+    return dict(options=options,schedules=schedules,manual_search=search_job,prior_page=visible_job(prior_page),
                 latest_check=visible_job(check),pause=pause_info(conn,uid),
                 active_manual=dict(active_manual) if active_manual else None,categories=list(CATEGORIES),topic_queries=CATEGORIES,jobs=[visible_job(j) for j in jobs],
                 ranked=[dict(item,file_evidence=evidence) for item in (json.loads(snapshot['items']) if snapshot else [])
                         if (evidence := file_evidence(item))],
                 snapshot=json.loads(snapshot['metadata']) if snapshot else None,
                 imports=[json.loads(r['body']) for r in conn.execute('SELECT body FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
-                listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time())))
+                listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),options['minimum'],options['maximum']))
 
 def enqueue(conn,uid,kind,args,slot=None):
     try:
@@ -214,6 +217,16 @@ def enqueue(conn,uid,kind,args,slot=None):
 
 def action(conn,uid,data):
     act=data.get('action')
+    if act=='trial_report':
+        return {'rows':trials.report(conn,uid,PUBLISH_DATABASE,int(time.time()))}
+    if act=='trial_cost':
+        trials.save_cost(conn,uid,data.get('batch'),data.get('cost'))
+        return {'ok':True}
+    if act=='material_product':
+        product_row = conn.execute('SELECT body FROM products WHERE uid=? AND item=?',(uid,data.get('item'))).fetchone()
+        if not product_row:
+            raise ValueError('请先从分享导入核验该商品')
+        return {'product':json.loads(product_row[0])}
     if act in ('heat_watch','heat_enable','heat_review'):
         if not conn.in_transaction:
             conn.execute('BEGIN IMMEDIATE')
@@ -253,7 +266,22 @@ def action(conn,uid,data):
         if not ITEM.fullmatch(item) or not target.isdigit() or not re.fullmatch(r'batch_[A-Za-z0-9_-]{1,120}',batch):
             raise ValueError('发布批次参数无效')
         if not conn.execute('SELECT 1 FROM products WHERE uid=? AND item=?',(uid,item)).fetchone():raise ValueError('找不到来源商品')
-        conn.execute('INSERT OR IGNORE INTO listings VALUES(?,?,?,?)',(uid,item,target,batch))
+        inserted=conn.execute('INSERT OR IGNORE INTO listings VALUES(?,?,?,?)',(uid,item,target,batch)).rowcount
+        source=data.get('source')
+        if inserted and source in ('rising','wanted'):
+            if source=='wanted':
+                snap=conn.execute('SELECT metadata,items FROM heat_boards WHERE uid=?',(uid,)).fetchone()
+                valid=snap and json.loads(snap['metadata']).get('sort')=='want_count' and any(
+                    r.get('item_id')==item for r in json.loads(snap['items']))
+            else:
+                pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
+                opts=strategy(json.loads(pref[0]) if pref else {})
+                groups=heat_history.state(conn,uid,int(time.time()),opts['minimum'],opts['maximum'])['directions']['ranked']
+                valid=any(r['item']==item and r['delta']>0 for g in groups for r in g['items'])
+            if not valid:
+                raise ValueError('选品榜已更新，请刷新后重新选择')
+            conn.execute('INSERT INTO selection_trials(uid,item,target,batch,source) VALUES(?,?,?,?,?)',
+                         (uid,item,target,batch,source))
         saved=conn.execute('SELECT batch FROM listings WHERE uid=? AND item=? AND target=?',(uid,item,target)).fetchone()[0]
         return {'batch':saved}
     else:raise ValueError('未知选品操作')
@@ -360,6 +388,8 @@ def keyword_search(uid,opts,job_id):
     page.update(account=account,captured=int(time.time()))
     message=f'已读取闲鱼网页首屏 {len(page["cards"])} 件'
     with db() as conn:
+        for card in pages[0]:
+            heat_history.observe(conn,uid,card,page['captured'],'card')
         conn.execute("UPDATE jobs SET web_results=?,state='done',message=? WHERE uid=? AND id=?",
                      (json.dumps(page,ensure_ascii=False),message,uid,job_id))
     return message,'done'

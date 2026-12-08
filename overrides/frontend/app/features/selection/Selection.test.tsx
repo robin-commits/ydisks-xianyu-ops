@@ -286,3 +286,22 @@ it('按窗口查看净增，缺失指标保留为空，允许对观察商品发�
  fireEvent.click(screen.getByRole('button',{name:'复查一次'}));
  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'heat_review'}})));
 });
+
+// 资料方向使用本地快照；切页只读取本实例的试卖统计。
+it('从升温方向展开商品和空试卖对比',async()=>{
+ cleanup();api.post.mockClear();
+ const options={category:'设计',topics:['设计'],keyword:'',minimum:'0',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ const directions={minimum:'0',maximum:'5',ranked:[{name:'拼豆图纸',samples:2,sellers:2,delta:5,
+  items:[{item:'100001',title:'拼豆图纸 PDF',price:'2',delta:3,ready:false}]}],leads:[],missing:1};
+ api.get.mockResolvedValue({options,topic_queries:{设计:'模板'},schedules:[],categories:['设计'],jobs:[],
+  manual_search:null,active_manual:null,ranked:[],imports:[],snapshot:null,listings:[],heat_history:{enabled:false,watched:[],windows:{},directions}});
+ api.post.mockResolvedValue({rows:[]});
+ render(<Selection/>);
+ fireEvent.click(await screen.findByRole('button',{name:'近 3 天升温的资料方向'}));
+ fireEvent.click(screen.getByText('拼豆图纸'));
+ expect(screen.getByRole('link',{name:'拼豆图纸 PDF'}).getAttribute('href')).toContain('100001');
+ expect(api.post).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'7 天试卖对比'}));
+ expect(await screen.findByText(/当前账号和价格下暂无试卖商品/)).toBeTruthy();
+ expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'trial_report'}}));
+});

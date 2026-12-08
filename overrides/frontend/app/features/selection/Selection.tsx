@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {MaterialBoard,TrialReport} from './MaterialBoard';
 import HeatTrends, {type HeatHistory} from './HeatTrends';
 import {Clock, ChevronDown, Compass, LoaderCircle, ExternalLink, Play, Search} from 'lucide-react';
 import {contractClient,runContractRequest} from '../../../shared/api-contract/client';
@@ -178,7 +179,7 @@ function KeywordResults({results,created,previous}:{results:WebResults;created:n
 export default function Selection(){
  const [board,setBoard]=useState<Board>(),[form,setForm]=useState<Options>();
  const [accounts,setAccounts]=useState<{id:string;nickname:string}[]>([]),[target,setTarget]=useState('');
- const [text,setText]=useState(''),[chosenTab,setTab]=useState<'web'|'ranked'|'checked'|'imports'|'trends'>();
+ const [text,setText]=useState(''),[chosenTab,setTab]=useState<'web'|'ranked'|'checked'|'imports'|'trends'|'materials'|'trials'>();
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  // 收起任务区时保留编辑中的排期，切换结果页签也不会丢失草稿。
  const [schedulesOpen,setSchedulesOpen]=useState(false);
@@ -254,7 +255,7 @@ export default function Selection(){
      setSubmittingSearch(false);setBusy(false);
    }
  }
- async function publish(p:Product,listing?:Listing){
+ async function publish(p:Product,listing?:Listing,source?:'rising'|'wanted'){
    if(!target||publishLock.current)return;
    const key=target+'/'+p.item_id;
    publishLock.current=true;setPublishing(key);setPublishError({key,text:''});
@@ -267,7 +268,7 @@ export default function Selection(){
        const file=new File(['\uFEFF'+headers.join(',')+'\r\n'+row.map(quote).join(',')],'选品-'+p.item_id+'.csv',{type:'text/csv;charset=utf-8'});
        const preview=await previewItemPublishBatch({file,defaultCookieId:target,fallbackCategory:{catId:'',catName:''}});
        if(preview.valid!==1)throw Error('预检未通过：'+(preview.rows[0]?.errors?.join('，')||'请核对标题、图片和价格'));
-       const binding=await post('bind',{item:p.item_id,target,batch:preview.preview_id});
+       const binding=await post('bind',{item:p.item_id,target,batch:preview.preview_id,...(source?{source}:{})});
        if(binding.batch!==preview.preview_id)return;
        batch=preview.preview_id;
      }
@@ -357,8 +358,8 @@ export default function Selection(){
    </div>
   </section>
   <section className={panel}><div className="flex flex-wrap items-center justify-between gap-3">
-   <div className="flex flex-wrap gap-2">{web&&<button type="button" aria-pressed={tab==='web'} className={tab==='web'?primary:button} onClick={()=>setTab('web')}>闲鱼网页结果 {web.cards.length}</button>}{(['ranked','imports'] as const).filter(k=>k!=='ranked'||!keywordMode).map(k=><button key={k} aria-pressed={tab===k} className={tab===k?primary:button} onClick={()=>setTab(k)}>{k==='ranked'?'虚拟商品热度榜':'分享导入'} {board[k].length}</button>)}{!keywordMode&&report?.kept&&report.items.length>0&&<button type="button" aria-pressed={tab==='checked'} className={tab==='checked'?primary:button} onClick={()=>setTab('checked')}>本轮核验 {report.items.length}</button>}{board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={tab==='trends'?primary:button} onClick={()=>setTab('trends')}>近期升温</button>}</div>
-   {(tab==='ranked'||tab==='imports'||tab==='checked')&&<label className="text-sm text-slate-600">发布到 <select className="ml-1 rounded-lg border p-2" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
+   <div className="flex flex-wrap gap-2">{board.heat_history?.directions&&<button type="button" aria-pressed={tab==='materials'} className={tab==='materials'?primary:button} onClick={()=>setTab('materials')}>近 3 天升温的资料方向</button>}{web&&<button type="button" aria-pressed={tab==='web'} className={tab==='web'?primary:button} onClick={()=>setTab('web')}>闲鱼网页结果 {web.cards.length}</button>}{(['ranked','imports'] as const).filter(k=>k!=='ranked'||!keywordMode).map(k=><button key={k} aria-pressed={tab===k} className={tab===k?primary:button} onClick={()=>setTab(k)}>{k==='ranked'?'虚拟商品热度榜':'分享导入'} {board[k].length}</button>)}{!keywordMode&&report?.kept&&report.items.length>0&&<button type="button" aria-pressed={tab==='checked'} className={tab==='checked'?primary:button} onClick={()=>setTab('checked')}>本轮核验 {report.items.length}</button>}{board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={tab==='trends'?primary:button} onClick={()=>setTab('trends')}>近期升温</button>}{board.heat_history?.directions&&<button type="button" aria-pressed={tab==='trials'} className={tab==='trials'?primary:button} onClick={()=>setTab('trials')}>7 天试卖对比</button>}</div>
+   {(tab==='ranked'||tab==='imports'||tab==='checked'||tab==='materials'||tab==='trials')&&<label className="text-sm text-slate-600">{tab==='trials'?'试卖账号':'发布到'} <select className="ml-1 rounded-lg border p-2" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
    {tab==='imports'&&<form className="mt-4 flex flex-wrap items-center gap-2" onSubmit={event=>{
      // 回车和按钮共用同一提交条件，防止轮询期间重复创建导入任务。
      event.preventDefault();
@@ -373,7 +374,12 @@ export default function Selection(){
    {tab==='ranked'&&board.snapshot&&<SnapshotSummary snapshot={board.snapshot}
     nickname={accounts.find(account=>account.id===board.snapshot?.account)?.nickname}/>}
    {tab==='checked'&&report&&<div className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-slate-600"><ResultTime label="选品" captured={report.captured} created={check?.created}/><span>{report.query} · 本轮符合策略的商品</span></div>}
-   {tab==='web'?(web&&page?<KeywordResults key={page.id} results={web} created={page.created} previous={page.id!==search?.id}/>:<p className="py-6 text-sm text-slate-500">点击搜索首屏查看闲鱼网页结果</p>):tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
+   {tab==='materials'&&board.heat_history?.directions?<MaterialBoard data={board.heat_history.directions} renderAction={item=>{
+    const listing=board.listings.find(r=>r.item===item&&r.target===target),key=target+'/'+item;
+    return <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||!!publishing}
+     error={publishError.key===key?publishError.text:undefined} onRefresh={()=>void load().catch(e=>setError(String(e)))}
+     onSubmit={()=>void post('material_product',{item}).then(r=>publish(r.product as Product,listing,'rising')).catch(e=>setError(String(e)))}/>;
+   }}/>:tab==='trials'?<TrialReport key={target} target={target} call={post}/>:tab==='web'?(web&&page?<KeywordResults key={page.id} results={web} created={page.created} previous={page.id!==search?.id}/>:<p className="py-6 text-sm text-slate-500">点击搜索首屏查看闲鱼网页结果</p>):tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
      onEnable={enabled=>void perform(async()=>{await post('heat_enable',{enabled})})}
      onReview={()=>void perform(async()=>{await post('heat_review')})}/>:!shownProducts.length?<div className="py-9 text-center text-sm text-slate-500"><Search className="mx-auto mb-2" size={21}/>{tab==='imports'?'还没有导入商品':'暂无符合条件的虚拟商品热度记录'}</div>:
    <ul className="mt-3 divide-y">{shownProducts.map(p=>{
@@ -388,7 +394,7 @@ export default function Selection(){
      disabled={busy||(!board.heat_history.watched.includes(p.item_id)&&board.heat_history.watched.length>=10)}
      onClick={()=>watchItem(p.item_id,!board.heat_history?.watched.includes(p.item_id))}>{board.heat_history.watched.includes(p.item_id)?'移出观察':'加入观察'}</button>}
    <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||Boolean(publishing)}
-    error={publishError.key===key?publishError.text:undefined} onSubmit={()=>void publish(p,listing)}
+    error={publishError.key===key?publishError.text:undefined} onSubmit={()=>void publish(p,listing,tab==='ranked'&&board.snapshot?.sort==='want_count'?'wanted':undefined)}
     onRefresh={()=>void load().catch(cause=>setPublishError({key,text:String(cause)}))}/>
    {tab==='imports'&&<button type="button" className="rounded-lg px-3 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50"
     disabled={busy||Boolean(publishing)} onClick={()=>{

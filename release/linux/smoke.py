@@ -8,14 +8,18 @@ import urllib.request
 base = "http://127.0.0.1:59188"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 health = json.load(client.open(base + "/health", timeout=4))
-assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.49"
+assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.50"
 page = client.open(base + "/", timeout=4).read()
 assert b"/static/assets/" in page
 payload = json.dumps({"password": secrets.token_urlsafe(24)}).encode()
 request = urllib.request.Request(base + "/api/v1/session/initialize", data=payload,
                                  headers={"Content-Type": "application/json"})
 assert json.load(client.open(request, timeout=8))["success"]
-assert isinstance(json.load(client.open(base + "/api/v1/selection", timeout=8)), dict)
+selection = json.load(client.open(base + "/api/v1/selection", timeout=8))
+assert selection["heat_history"]["directions"]["ranked"] == []
+report = urllib.request.Request(base + "/api/v1/selection", data=b'{"action":"trial_report"}',
+                                headers={"Content-Type":"application/json"})
+assert json.load(client.open(report, timeout=8))["rows"] == []
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reader:
     reader.settimeout(8)
     reader.connect("/run/ydisks-selection-browser.sock")

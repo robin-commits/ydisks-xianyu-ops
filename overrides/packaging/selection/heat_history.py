@@ -2,6 +2,7 @@
 import json
 from collections import defaultdict
 
+import directions
 from market import HEAT_METRICS, ITEM, card_wants, file_evidence
 
 HOUR = 3600
@@ -15,6 +16,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS heat_entities(
  uid INTEGER NOT NULL,item TEXT NOT NULL,title TEXT NOT NULL,seller TEXT,seller_id TEXT,category TEXT,
  available INTEGER NOT NULL DEFAULT 1,watched INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(uid,item));
+CREATE TABLE IF NOT EXISTS heat_materials(uid INTEGER NOT NULL,item TEXT NOT NULL,price TEXT,evidence TEXT,
  PRIMARY KEY(uid,item));
 CREATE TABLE IF NOT EXISTS heat_samples(
  uid INTEGER NOT NULL,item TEXT NOT NULL,at INTEGER NOT NULL,
@@ -42,6 +45,9 @@ def observe(conn, uid, item, at, source):
         if not available:
             conn.execute('UPDATE heat_entities SET available=0 WHERE uid=? AND item=?',(uid,key))
             return
+    if item.get('price') is not None:
+        conn.execute("""INSERT INTO heat_materials VALUES(?,?,?,?) ON CONFLICT(uid,item) DO UPDATE SET
+            price=excluded.price,evidence=excluded.evidence""", (uid,key,str(item['price']),file_evidence(item)))
     if not any(v is not None for v in counts):
         return
     conn.execute("""INSERT INTO heat_entities(uid,item,title,seller,seller_id,category,available)
@@ -127,14 +133,18 @@ def values(samples, days, now):
             result[metric] = {'delta':latest[metric]-previous[metric],'from':previous['at'],'to':at}
     return result
 
-def state(conn, uid, now):
-    entities = conn.execute("""SELECT e.* FROM heat_entities e WHERE uid=? AND (watched=1 OR
+def state(conn, uid, now, lower="0", upper="5"):
+    entities = conn.execute("""SELECT e.*,coalesce(m.price,json_extract(p.body,'$.price')) AS price,
+        coalesce(m.evidence,json_extract(p.body,'$.description')) AS evidence,p.item AS stored FROM heat_entities e
+        LEFT JOIN heat_materials m ON m.uid=e.uid AND m.item=e.item
+        LEFT JOIN products p ON p.uid=e.uid AND p.item=e.item WHERE e.uid=? AND (watched=1 OR
         (available=1 AND EXISTS(SELECT 1 FROM heat_samples s WHERE s.uid=e.uid AND s.item=e.item AND s.at>=?)))""",
         (uid,now-FRESH)).fetchall()
     by_item = defaultdict(list)
     for row in conn.execute('SELECT * FROM heat_samples WHERE uid=? AND at>=? ORDER BY at',(uid,now-9*DAY)):
         by_item[row['item']].append(row)
     windows = {}
+    materials = []
     for days in WINDOWS:
         rows = []
         sellers = defaultdict(set)
@@ -142,6 +152,8 @@ def state(conn, uid, now):
             samples = by_item.get(e['item'],[])
             latest = samples[-1] if samples else None
             change = values(samples,days,now) if samples and e['available'] else {}
+            if days == 3:
+                materials.append((e, change))
             if change.get('want_count',{}).get('delta',0)>0 and e['seller_id'] and e['category']:
                 sellers[e['category']].add(e['seller_id'])
             rows.append(dict(item=e['item'],title=e['title'],seller=e['seller'],category=e['category'],
@@ -156,5 +168,5 @@ def state(conn, uid, now):
                               if i<50 or r['item'] in watch_ids]
     cfg = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
     last = conn.execute("SELECT state,message,created FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
-    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),windows=windows,
+    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),windows=windows,directions=directions.board(materials,lower,upper),
                 review=dict(last) if last is not None else None)

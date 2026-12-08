@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import type {MaterialDirections} from './MaterialBoard';
 import {ExternalLink} from 'lucide-react';
 
 const labels = {want_count:'想要', collect_count:'收藏', browse_count:'浏览'} as const;
@@ -7,7 +8,7 @@ type Change = {delta:number;from:number;to:number};
 type Row = {item:string;title:string;seller?:string;category?:string;at:number|null;samples:number;available:boolean;
  counts:Partial<Record<Metric,number|null>>;change:Partial<Record<Metric,Change>>;rising_sellers:number};
 export type HeatHistory = {enabled:boolean;watched:string[];windows:Record<string,Row[]>;
- review?:{state:string;message:string;created:number}};
+ directions?:MaterialDirections;review?:{state:string;message:string;created:number}};
 type Props = {history:HeatHistory;busy:boolean;onWatch:(item:string,selected:boolean)=>void;
  onEnable:(enabled:boolean)=>void;onReview:()=>void};
 const control='rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 disabled:opacity-50';
