@@ -1,26 +1,12 @@
 """选品策略、商品详情和闲鱼分享链接。"""
-import hashlib
 import json
 import re
 import socket
-from itertools import zip_longest
 from decimal import Decimal, InvalidOperation
 from urllib import request, parse, error
 
 
-LEGACY_TOPICS = {
-    '设计素材': '原创素材包', '学习资料': '主题班会PPT 课件',
-    '数码模板': '电子手账模板', '手工图纸': '拼豆图纸',
-    '摄影后期': '剪映 素材 调色预设', '生活指南': '空气炸锅 食谱 PDF',
-    '音乐与音效': '钢琴简谱 PDF', '游戏素材': '模拟人生4 建筑存档',
-}
-CATEGORIES = {
-    '软件工具': '批量重命名 工具 安装包', 'AI 素材': 'ComfyUI 工作流 JSON',
-    '电子书': '电子书 EPUB', '跨领域探索': '可下载 源文件',
-    **LEGACY_TOPICS,
-}
-DEFAULT = dict(category=next(iter(CATEGORIES)), topics=list(CATEGORIES), keyword='', minimum='0', maximum='5', sort='want_count',
-               weekdays=[], at='09:00')
+DEFAULT = dict(minimum='0.5', maximum='5', sort='want_count', weekdays=[], at='09:00')
 HEAT_METRICS = ('want_count', 'collect_count', 'browse_count')
 ITEM = re.compile(r'[0-9]{6,24}')
 HOSTS = {'www.goofish.com','goofish.com','h5.m.goofish.com','m.goofish.com',
@@ -37,19 +23,8 @@ def money(value):
 
 def strategy(raw):
     data={key:raw.get(key, default) for key,default in DEFAULT.items()}
-    if not isinstance(data['keyword'],str) or len(data['keyword'])>80:
-        raise ValueError('关键词最多 80 字')
-    topics = raw.get('topics', [raw['category']] if 'category' in raw else list(CATEGORIES))
-    if not isinstance(topics, list) or any(not isinstance(t, str) or t not in CATEGORIES for t in topics):
-        raise ValueError('请至少选择一个有效资源主题')
-    if not topics:
-        if not data['keyword'].strip():
-            raise ValueError('请至少选择一个有效资源主题')
-        topics = list(CATEGORIES)
-    data['topics'] = [topic for topic in CATEGORIES if topic in topics]
-    data['category'] = data['topics'][0]
     if data['sort'] not in HEAT_METRICS:
-        raise ValueError('请选择有效分类和热度排序')
+        raise ValueError('请选择有效热度排序')
     for field in ('minimum','maximum'):
         if data[field]!='': data[field]=str(money(data[field]))
     if all(data[k]!='' for k in ('minimum','maximum')) and money(data['minimum'])>money(data['maximum']):
@@ -182,77 +157,6 @@ def card_wants(card):
     return -1
 
 
-def card_signature(card):
-    # 标题字段含搜索卡片所展示的描述；价格、卖家或文字改变即重新打开详情。
-    fields = [card.get(key) for key in ('item_id', 'title', 'price', 'seller_nick')]
-    if not all(isinstance(value, str) and value.strip() for value in fields):
-        return None
-    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
-
-
-def recently_checked(card, previous, now):
-    when = previous.get('detail_checked_at', 0)
-    if type(when) is not int or not (0 < when <= now < when + 1800):
-        return None
-    signature = card.get('card_signature') or card_signature(card)
-    wants = card_wants(card)
-    if signature and previous.get('card_signature'):
-        if signature != previous['card_signature']:
-            return None
-    elif not previous.get('title') or not str(card.get('title','')).startswith(previous['title']):
-        return None
-    if not within_price(previous, {'minimum':card['price'], 'maximum':card['price']}):
-        return None
-    use_card_count = wants >= 0 and card.get('observed_at',now) >= when
-    return dict(previous, want_count=wants if use_card_count else previous.get('want_count'), detail_reused=True)
-
-
-def matching_cards(page, options):
-    if page.get('result_kind') not in ('search', 'empty', 'related_search'):
-        raise ValueError('无法确认闲鱼搜索结果结构')
-    if page['result_kind'] != 'search':
-        return []
-    # 关键词搜索保留网页原序，供用户对照。自动发现仍在读取进程内过滤价格。
-    fields = ('item_id', 'price', 'title', 'seller_nick', 'labels')
-    return [{key: card[key] for key in fields if key in card}
-            for card in page['items']
-            if ITEM.fullmatch(str(card.get('item_id', ''))) and (options.get('keyword','').strip() or within_price(card, options))]
-
-
-def search_wants(card):
-    value = card_wants(card)
-    if value >= 0:
-        return value
-    # 仅用于初选，例如“1.2万人想要”按页面展示的量级比较；详情仍核验真实计数。
-    for label in card.get('labels', []):
-        if label.get('group') == 'r3':
-            match = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(万|千)?\+?\s*人想要', label.get('text', '').strip())
-            if match:
-                return int(Decimal(match[1]) * {'万':10000, '千':1000, None:1}[match[2]])
-    return -1
-
-
-def select_candidates(groups, metric):
-    if metric == 'want_count':
-        # 全部主题共享候选池。同一商品多次出现时优先使用最近一次带明确人数的观察。
-        unique = {}
-        for group in groups:
-            for card in group:
-                item_id = card['item_id']
-                if item_id not in unique or search_wants(card) >= 0:
-                    unique[item_id] = card
-        return sorted(unique.values(), key=lambda card: (-search_wants(card), card['item_id']))[:20]
-    # 收藏与浏览由详情提供，沿用这两种策略的跨主题取样方式。
-    unique = {}
-    per_theme = []
-    for group in groups:
-        ids = list(dict.fromkeys(card['item_id'] for card in group))[:10]
-        per_theme.append(ids)
-        unique.update((card['item_id'],card) for card in group)
-    ids = dict.fromkeys(i for row in zip_longest(*per_theme) for i in row if i)
-    return [unique[i] for i in list(ids)[:20]]
-
-
 # 卖家明确提及文件、文件格式或网盘交付时才纳入候选。
 CLOUD_DELIVERY = re.compile(r"(?:网盘|云盘)(?:链接|分享|发货|交付|下载)?|度盘\s*(?:链接|分享|发货|交付|下载|秒发)|(?:百度|夸克).{0,12}(?:自动发货|链接|秒发)")
 FILE_OFFER = re.compile(r"电子(?:书|图纸|手[帐账]|模板|文档|文件|请柬)|源文件|压缩包|字体文件|存档文件|音频文件|视频文件|提示词文件|模型文件|工作流文件|插件包|安装包|"
@@ -277,9 +181,26 @@ def file_evidence(detail):
     return match[0] if match else None
 
 
+# 供网盘发货商品筛选使用。卖家需要说明交付方式，单独出现文件格式或网盘品牌不构成交付证据。
+DRIVE = r'(?:百度网盘|夸克网盘|阿里云盘|天翼云盘|迅雷云盘|移动云盘|123云盘|网盘|云盘|度盘)'
+DRIVE_METHOD = re.compile(DRIVE+r'(?:直接|自动|永久|分享)?(?:发货|交付|秒发|链接|下载|分享|提取码)|(?:通过|使用|采用|发送至|发到)'+DRIVE+r'(?:发送|提供|交付|分享|发货|下载)|(?:交付方式|发货方式)[：:\s]*'+DRIVE)
+DRIVE_NEGATION = re.compile(r'(?:不支持|不提供|不用|没有|不含|不发|不走|无需|无|非|不是|请勿).{0,8}'+DRIVE+'|'+DRIVE+r'.{0,4}(?:不发货|不可用|不支持|已失效)')
+def cloud_delivery_evidence(detail):
+    if not file_evidence(detail):
+        return None
+    offer = re.split(r'附赠|随单赠|随书附|附送|赠送', str(detail.get('title') or '')+'。'+str(detail.get('description') or ''), maxsplit=1)[0]
+    for clause in re.split(r'[。；;！!？?\n]', offer):
+        if DRIVE_NEGATION.search(clause) or re.search(r'(?:网盘|云盘)(?:会员|扩容|年卡|账号|代下)|(?:网盘|云盘)发货(?:教程|教学)',clause):
+            continue
+        match = DRIVE_METHOD.search(clause)
+        if match:
+            return match[0]
+    return None
+
+
 def rank(details, options):
     metric = options['sort']
     keys = [metric, *(key for key in HEAT_METRICS if key != metric)]
-    eligible = [d for d in details if file_evidence(d) and within_price(d, options) and any(d.get(k) is not None for k in keys)
+    eligible = [d for d in details if cloud_delivery_evidence(d) and within_price(d, options) and any(d.get(k) is not None for k in keys)
                 and d.get('status') in ('在线', '在售') and d.get('price_kind') == 'fixed']
     return sorted(eligible, key=lambda d: (*[-(d[k] if d.get(k) is not None else -1) for k in keys], d['item_id']))

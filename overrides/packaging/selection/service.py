@@ -11,17 +11,17 @@ import time
 from http.server import BaseHTTPRequestHandler
 from zoneinfo import ZoneInfo
 from contextlib import closing, contextmanager
-import discovery
 import heat_history
 import trials
-from market import (CATEGORIES, LEGACY_TOPICS, DEFAULT, ITEM, BatchTimeout, PlatformStop, STOP_REASONS, product, read_platform, resolve, strategy,
-                    file_evidence, select_candidates, card_signature, recently_checked, rank, search_wants, within_price)
+from market import (DEFAULT, ITEM, BatchTimeout, PlatformStop, STOP_REASONS, product, read_platform, resolve, strategy,
+                    cloud_delivery_evidence, rank)
 
 DATABASE='state/data/selection.sqlite'
 PUBLISH_DATABASE='file:state/data/xianyu_data.db?mode=ro'
 SOCKET='/run/ydisks-selection/service.sock'
 WAKE=threading.Event()
 SHANGHAI=ZoneInfo('Asia/Shanghai')
+RANKING_UNAVAILABLE='尚未接入可验证的闲鱼全站网盘发货商品榜'
 
 @contextmanager
 def db():
@@ -63,7 +63,6 @@ def setup():
                 for item in json.loads(items):
                     if account and item.get('detail_checked_at'):
                         cache_detail(conn,uid,account,item)
-        conn.executescript(discovery.SCHEMA)
         conn.executescript(heat_history.SCHEMA)
         conn.execute(trials.SCHEMA)
 
@@ -79,20 +78,23 @@ def setup():
             conn.execute('PRAGMA user_version=1')
 
         if conn.execute('PRAGMA user_version').fetchone()[0] == 1:
-            # 只扩展升级前明确全选的配置、排期和待执行搜索。已完成任务保留原始范围。
-            for table, field, where in [('config','options','1'),('schedules','options','1'),
-                                        ('jobs','args',"kind='search' AND state='queued'")]:
-                rows = conn.execute(f'SELECT rowid,{field} FROM {table} WHERE {where}').fetchall()
-                for row in rows:
-                    options = json.loads(row[1])
-                    if set(options.get('topics', [])) == set(LEGACY_TOPICS):
-                        options['topics'] = list(CATEGORIES)
-                        conn.execute(f'UPDATE {table} SET {field}=? WHERE rowid=?',(json.dumps(options),row[0]))
             conn.execute('PRAGMA user_version=2')
 
         if conn.execute('PRAGMA user_version').fetchone()[0] == 2:
             heat_history.migrate(conn,int(time.time()))
             conn.execute('PRAGMA user_version=3')
+        if conn.execute('PRAGMA user_version').fetchone()[0] == 3:
+            # 配置和排期保留用户、时间和自定义价格。排期不再产生旧采集任务。
+            for table in ('config', 'schedules'):
+                for rowid, encoded in conn.execute(f'SELECT rowid,options FROM {table}').fetchall():
+                    old = json.loads(encoded)
+                    if table == 'config' and str(old.get('minimum')) == '0' and str(old.get('maximum')) == '5':
+                        old['minimum'] = DEFAULT['minimum']
+                    conn.execute(f'UPDATE {table} SET options=? WHERE rowid=?',(json.dumps(strategy(old)),rowid))
+            conn.execute("UPDATE jobs SET state='blocked', message=?, args='{}' WHERE kind IN ('search','verify') AND state='queued'",
+                         (RANKING_UNAVAILABLE,))
+            conn.execute('DROP TABLE IF EXISTS discovery_terms')
+            conn.execute('PRAGMA user_version=4')
 
 
 def save_legacy_schedule(conn, uid, options):
@@ -176,33 +178,22 @@ def state(conn,uid):
     pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
     jobs=conn.execute('SELECT id,kind,state,message,created FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 5',(uid,)).fetchall()
     snapshot = conn.execute('SELECT metadata,items FROM heat_boards WHERE uid=?',(uid,)).fetchone()
-    manual_search = conn.execute(
-        "SELECT id,kind,state,message,created,candidate_json,web_results,args,slot IS NOT NULL AS scheduled FROM jobs WHERE uid=? AND kind='search' ORDER BY id DESC LIMIT 1",
-        (uid,)).fetchone()
-    search_job = visible_job(manual_search)
-    prior_page = None
-    if search_job:
-        keyword = json.loads(search_job.pop('args')).get('keyword','').strip()
-        if keyword and not search_job['web_results']:
-            prior_page = conn.execute("""SELECT id,kind,state,message,created,web_results FROM jobs WHERE uid=? AND kind='search'
-              AND json_extract(web_results,'$.query')=? ORDER BY id DESC LIMIT 1""",(uid,keyword)).fetchone()
-    check = conn.execute("""SELECT id,kind,state,message,created,check_result FROM jobs WHERE uid=? AND
-        (kind='search' AND check_result IS NOT NULL AND trim(coalesce(json_extract(args,'$.keyword'),''))='') ORDER BY id DESC LIMIT 1""",(uid,)).fetchone()
     active_manual = conn.execute(
         "SELECT id,kind,state,message,created FROM jobs WHERE uid=? AND slot IS NULL AND state IN ('queued','running') LIMIT 1",
         (uid,)).fetchone()
     schedules = [dict(id=row['id'], options=strategy(json.loads(row['options'])), enabled=bool(row['enabled']))
                  for row in conn.execute('SELECT id,options,enabled FROM schedules WHERE uid=? ORDER BY rowid', (uid,))]
     options = json.loads(pref[0]) if pref else {}
-    if 'topics' not in options:
-        options['topics'] = list(CATEGORIES)
     options = strategy(options)
-    return dict(options=options,schedules=schedules,manual_search=search_job,prior_page=visible_job(prior_page),
-                latest_check=visible_job(check),pause=pause_info(conn,uid),
-                active_manual=dict(active_manual) if active_manual else None,categories=list(CATEGORIES),topic_queries=CATEGORIES,jobs=[visible_job(j) for j in jobs],
-                ranked=[dict(item,file_evidence=evidence) for item in (json.loads(snapshot['items']) if snapshot else [])
-                        if (evidence := file_evidence(item))],
-                snapshot=json.loads(snapshot['metadata']) if snapshot else None,
+    metadata = json.loads(snapshot['metadata']) if snapshot else None
+    if metadata:
+        metadata = {k: metadata[k] for k in ('source','captured','sort','account','partial') if k in metadata}
+    return dict(options=options,schedules=schedules,ranking_source={'available':False,'reason':RANKING_UNAVAILABLE},
+                pause=pause_info(conn,uid),active_manual=dict(active_manual) if active_manual else None,
+                jobs=[visible_job(j) for j in jobs if j['kind'] not in ('search','verify')],
+                ranked=[dict(item,file_evidence=evidence) for item in rank(json.loads(snapshot['items']) if snapshot else [], options)
+                        if (evidence := cloud_delivery_evidence(item))],
+                snapshot=metadata,
                 imports=[json.loads(r['body']) for r in conn.execute('SELECT body FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
                 listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),options['minimum'],options['maximum']))
 
@@ -247,10 +238,8 @@ def action(conn,uid,data):
         else:
             options['weekdays'] = []
         conn.execute('INSERT OR REPLACE INTO config VALUES(?,?)',(uid,json.dumps(options)))
-    elif act=='search':
-        enqueue(conn,uid,act,strategy(data['options']))
-    elif act=='verify':
-        raise ValueError('关键词搜索直接展示闲鱼结果，请刷新页面')
+    elif act in ('search','verify'):
+        raise ValueError(RANKING_UNAVAILABLE)
     elif act=='import':
         text=data.get('text','')
         if not isinstance(text,str) or not 1<=len(text)<=2500:raise ValueError('请粘贴商品分享文本')
@@ -325,7 +314,7 @@ def paused_message(uid,stage):
 
 
 def read_batch(uid, **job):
-    stage='搜索首屏' if job['mode']=='search_batch' else '商品详情'
+    stage='商品详情'
     paused=paused_message(uid,stage)
     if paused:
         return job.get('expected_account'),[],paused
@@ -346,140 +335,6 @@ def read_batch(uid, **job):
     if not isinstance(rows, list) or (code is not None and code not in STOP_REASONS):
         raise ValueError('读取批次响应无效')
     return account, rows, stop_message(uid,code,stage) if code else None
-
-
-def unverified_cards(cards, details, opts):
-    """只展示来自本轮搜索、价格合规且标题明确指向文件的未核验候选。"""
-    checked = {d['item_id'] for d in details}
-    summaries = []
-    for card in cards:
-        item = card['item_id']
-        title = str(card.get('title') or '').strip()
-        if item in checked or not ITEM.fullmatch(item) or not within_price(card, opts) or not file_evidence({'title':title}):
-            continue
-        # 保留搜索页展示的数量单位，绝不由「想要」推算收藏、浏览或成交。
-        label = next((label.get('text','').strip() for label in card.get('labels',[])
-                      if label.get('group')=='r3' and re.fullmatch(r'[0-9,.]+\s*(?:万|千)?\+?\s*人想要',label.get('text','').strip())), '')
-        summaries.append(dict(item_id=item,title=title[:280],price=str(card['price']),want_label=label if search_wants(card)>=0 else ''))
-    return summaries
-
-
-def web_results(cards, query, opts):
-    rows = []
-    for position, card in enumerate(cards, 1):
-        want_label = next((label['text'].strip() for label in card.get('labels', [])
-                           if label.get('group') == 'r3' and label.get('text','').strip().endswith('人想要')), '')
-        rows.append(dict(position=position, item_id=card['item_id'], title=str(card.get('title') or '')[:450],
-                         price=str(card.get('price') or ''), want_label=want_label, within_price=within_price(card,opts)))
-    return dict(query=query,minimum=opts['minimum'],maximum=opts['maximum'],cards=rows)
-
-
-def keyword_search(uid,opts,job_id):
-    query=opts['keyword'].strip()
-    try:
-        account,pages,stopped=read_batch(uid,mode='search_batch',queries=[query],options=opts,expected_account=None)
-    except BatchTimeout:
-        return '搜索首屏 · 读取超时','failed'
-    if stopped:
-        return stopped,'blocked'
-    if len(pages)!=1 or not isinstance(pages[0],list):
-        return '搜索首屏 · 未取得有效搜索页','failed'
-    page=web_results(pages[0],query,opts)
-    page.update(account=account,captured=int(time.time()))
-    message=f'已读取闲鱼网页首屏 {len(page["cards"])} 件'
-    with db() as conn:
-        for card in pages[0]:
-            heat_history.observe(conn,uid,card,page['captured'],'card')
-        conn.execute("UPDATE jobs SET web_results=?,state='done',message=? WHERE uid=? AND id=?",
-                     (json.dumps(page,ensure_ascii=False),message,uid,job_id))
-    return message,'done'
-
-
-def discover(uid, opts, job_id):
-    with db() as conn:
-        plan = discovery.make_plan(conn,uid,opts)
-    queries = [entry['term'] for entry in plan]
-    groups, missing = [], []
-    account = stopped = None
-
-    def progress(message):
-        if job_id is not None:
-            with db() as conn:
-                conn.execute("UPDATE jobs SET message=? WHERE id=? AND uid=? AND state='running'", (message,job_id,uid))
-
-    for start in range(0, len(queries), 4):
-        batch = queries[start:start+4]
-        progress(f"正在搜索第 {start+1}–{start+len(batch)} 个关键词，共 {len(queries)} 个")
-        try:
-            account, pages, stopped = read_batch(uid, mode='search_batch', queries=batch, options=opts, expected_account=account)
-        except BatchTimeout:
-            missing.extend(batch)
-            continue
-        if len(pages) > len(batch) or (not stopped and len(pages) != len(batch)):
-            raise ValueError('搜索批次响应不完整')
-        with db() as conn:
-            for entry,cards in zip(plan[start:start+len(batch)],pages):
-                if cards is None:
-                    missing.append(entry['term'])
-                else:
-                    groups.append(cards)
-                    captured=int(time.time())
-                    for card in cards:
-                        heat_history.observe(conn,uid,card,captured,'card')
-                    if entry['source']!='custom':
-                        entry.update(discovery.learn(conn,uid,opts,entry,cards))
-        if stopped:
-            missing.extend(queries[start+len(pages):])
-            break
-    if not groups and not stopped:
-        raise ValueError('搜索首屏 · 未取得有效搜索页，未更新榜单')
-    result = dict(query='、'.join(queries),plan=plan,missing=missing,stopped=stopped,
-                  topics_read=len(queries)-len(missing),topics_total=len(queries))
-    candidates=select_candidates(groups,opts['sort'])
-    account,checked = check_candidates(uid,opts,job_id,account,candidates,stopped,progress)
-    return account,dict(result,**checked)
-
-
-def check_candidates(uid,opts,job_id,account,candidates,stopped,progress):
-    details, pending = [], []
-    with db() as conn:
-        for card in candidates:
-            row=conn.execute('SELECT body FROM detail_cache WHERE uid=? AND account=? AND item=? AND checked>?',
-                             (uid,account,card['item_id'],int(time.time())-1800)).fetchone()
-            cached=recently_checked(card,json.loads(row[0]),int(time.time())) if row else None
-            if cached is None:
-                pending.append(card)
-            else:
-                details.append(cached)
-    reused=len(details)
-    if job_id is not None:
-        with db() as conn:
-            conn.execute('UPDATE jobs SET candidate_json=? WHERE uid=? AND id=?',
-                         (json.dumps(unverified_cards(candidates,details,opts),ensure_ascii=False),uid,job_id))
-    for start in range(0,len(pending),5):
-        if stopped:
-            break
-        batch = pending[start:start+5]
-        signatures = {card['item_id']:card.get('card_signature') or card_signature(card) for card in batch}
-        progress(f"商品详情 · 正在核验 {start+1}–{start+len(batch)}/{len(pending)}")
-        try:
-            account, rows, stopped = read_batch(uid, mode='detail_batch',ids=list(signatures),expected_account=account)
-        except BatchTimeout:
-            continue
-        except ValueError as exc:
-            stopped=str(exc)
-            break
-        with db() as conn:
-            captured = int(time.time())
-            for row in rows:
-                row.update(card_signature=signatures.pop(row['item_id']), detail_checked_at=captured, detail_reused=False)
-                cache_detail(conn,uid,account,row)
-                heat_history.observe(conn,uid,row,captured,'detail')
-                details.append(row)
-    unavailable = len(candidates) - len(details)
-    items = rank(details, opts)
-    return account, dict(checked=len(candidates),reused=reused,details=details,items=items,
-                         preview=unverified_cards(candidates,details,opts),unavailable=unavailable,stopped=stopped)
 
 
 def review_heat(uid, scheduled):
@@ -532,78 +387,15 @@ def run_job(job):
             upsert(conn,uid,detail,True)
             heat_history.observe(conn,uid,detail,int(time.time()),'detail')
         return '已导入商品和卖家链接 · 检索账号 '+account, 'done'
-    if job['kind']=='verify':
-        return '关键词搜索已改为直接展示网页结果','done'
-    opts=strategy(opts)
-    if opts['keyword'].strip():
-        return keyword_search(uid,opts,job['id'])
-    account,result=discover(uid,opts,job['id'] if 'id' in job.keys() else None)
-    query, items = result['query'], result['items']
-    metadata = dict(source='cloud', account=account, query=query, sort=opts['sort'],
-                    minimum=opts['minimum'], maximum=opts['maximum'], captured=int(time.time()),
-                    missing_queries=result['missing'], unavailable=result['unavailable'], query_plan=result['plan'])
-    checked = result['checked'] - result['unavailable']
-    status = 'done'
-    if result['stopped'] or result['unavailable'] or result['missing']:
-        status = 'partial' if items else 'blocked'
-    source = f"已读 {result['topics_read']}/{result['topics_total']} 个搜索词"
-    message = f"{source}，已核验 {checked}/{result['checked']} 件候选，{len(items)} 件符合策略"
-    if result['stopped']:
-        message = result['stopped'] + '。' + message
-    elif result['unavailable']:
-        message += f"。商品详情 · {result['unavailable']} 件未取得有效详情，原因未确认"
-    if result['reused']:
-        message += f"（其中 {result['reused']} 件复用近期核验）"
-    if status == 'blocked':
-        message += '。本次未更新榜单。'
-    if result.get('preview'):
-        message += f" 本轮保留 {len(result['preview'])} 件搜索候选。"
-    if status != 'blocked':
-        metadata.update(partial=status == 'partial', verified=checked, candidates=result['checked'])
-    with db() as conn:
-        prior=conn.execute('SELECT metadata,items FROM heat_boards WHERE uid=?',(uid,)).fetchone()
-        keep=status=='blocked' or (status=='partial' and prior and not json.loads(prior[0]).get('partial'))
-        if not keep:
-            save_board(conn, uid, metadata, items)
-        else:
-            for item in items:
-                upsert(conn,uid,item,False)
-            if prior and status!='blocked':
-                message+='。原榜单已保留。'
-        if 'id' in job.keys():
-            eligible={item['item_id'] for item in items}
-            prior_ids={r['item_id'] for r in json.loads(prior['items'])} if prior else set()
-            entries={}
-            for d in result['details']:
-                key=d['item_id']
-                label='不符合本次策略'
-                if key in eligible:
-                    label='新增入选' if key not in prior_ids else ('原榜已有' if d.get('detail_reused') else '已重新核验')
-                entries[key]=dict(at=d['detail_checked_at'],reused=d.get('detail_reused',False),label=label)
-            outcome=dict(query=query,captured=metadata['captured'],entries=entries,items=items,kept=bool(keep),account=account)
-            conn.execute('UPDATE jobs SET check_result=? WHERE id=? AND uid=?',
-                         (json.dumps(outcome,ensure_ascii=False),job['id'],uid))
-        # 状态与快照在同一事务内提交，刷新或重启后两者保持一致。
-        if 'id' in job.keys():
-            conn.execute('UPDATE jobs SET state=?,message=?,candidate_json=? WHERE id=? AND uid=?',
-                         (status,message,json.dumps(result.get('preview',[]),ensure_ascii=False),job['id'],uid))
-    return message, status
+    return RANKING_UNAVAILABLE, 'blocked'
 
 
 def schedule(conn,now):
-    minute = now.strftime('%H:%M')
-    local_slot = now.strftime('%Y-%m-%d %H:%M')
     # 和任务编辑/暂停互斥，一个任务在北京时间的同一分钟只入队一次。
     if not conn.in_transaction:
         conn.execute('BEGIN IMMEDIATE')
     for uid,slot in heat_history.due(conn,now):
         enqueue(conn,uid,'review_heat',{},slot)
-    for row in conn.execute('SELECT id,uid,options FROM schedules WHERE enabled=1'):
-        opts = json.loads(row['options'])
-        if now.weekday() not in opts['weekdays'] or minute != opts['at']:
-            continue
-        slot = local_slot if row['id']=='legacy' else row['id'] + ' ' + local_slot
-        enqueue(conn, row['uid'], 'search', opts, slot)
 
 
 def scheduler():

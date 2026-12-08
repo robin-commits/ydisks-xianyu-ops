@@ -1,4 +1,4 @@
-"""使用 goofish-cli 的搜索与详情命令。会话仅用于本次普通浏览器上下文。"""
+"""使用 goofish-cli 的商品详情命令。会话仅用于本次普通浏览器上下文。"""
 import asyncio
 import json
 import os
@@ -11,12 +11,11 @@ import fcntl
 
 vendor = Path(__file__).resolve().parent / "cli-runtime"
 sys.path[:0] = [str(vendor / "goofish_cli-0.8.0-py3-none-any.whl"), str(vendor / "pure")]
-from goofish_cli.commands.search import search
 from goofish_cli.commands.item import view
 from goofish_cli.core.errors import AuthRequiredError, BlockedError, GoofishError, RiskControlError, RateLimitedError
 from playwright.async_api import async_playwright, TimeoutError as BrowserTimeout
 sys.path.append(str(Path(__file__).resolve().parent))
-from market import product, matching_cards, strategy, PlatformStop
+from market import product, PlatformStop
 
 DENIED = re.compile("请使用正常浏览器访问闲鱼|非法访问|异常访问|安全验证|验证码校验")
 
@@ -52,13 +51,6 @@ async def read_one(operation, timeout):
         return None
 
 
-async def search_batch(job, pages):
-    options = strategy(job['options'])
-    for query in job['queries']:
-        page = await read_one(search._run(query, limit=30, pages=1), 45)
-        pages.append(None if page is None else matching_cards(page, options))
-
-
 async def detail_batch(ids, results):
     for item_id in ids:
         raw = await read_one(view._run(item_id), 35)
@@ -74,16 +66,15 @@ async def read_batch(job):
     rows = []
     stopped = None
     try:
-        if job['mode'] == 'search_batch':
-            await search_batch(job, rows)
-        else:
-            await detail_batch(job['ids'], rows)
+        await detail_batch(job['ids'], rows)
     except (PlatformStop, AuthRequiredError, RateLimitedError, BlockedError, RiskControlError) as exc:
         stopped = stop_code(exc)
     return dict(rows=rows, stopped=stopped)
 
 
 async def read(job):
+    if job.get('mode') not in ('item', 'detail_batch'):
+        raise ValueError('仅支持商品详情')
     parts = [part.strip().partition("=") for part in job.pop("cookie").split(";")]
     cookies = [dict(name=name, value=value, domain=".goofish.com", path="/", secure=True)
                for name, equals, value in parts if equals and name]
@@ -117,12 +108,9 @@ async def read(job):
                     finally:
                         await page.close()
 
-            search.goofish_page = view.goofish_page = goofish_page
-            search.AUTH_WALL_ATTEMPTS = 1
-            if job["mode"] in ('search_batch', 'detail_batch'):
+            view.goofish_page = goofish_page
+            if job["mode"] == 'detail_batch':
                 return await read_batch(job)
-            if job["mode"] == "search":
-                return await search._run(job["query"], limit=30, pages=1)
             return await view._run(job["item"])
         finally:
             await browser.close()

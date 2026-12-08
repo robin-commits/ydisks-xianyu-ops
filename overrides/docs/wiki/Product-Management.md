@@ -57,13 +57,7 @@ See [Bulk Listing](Bulk-Listing). A bulk task runs preflight validation first; e
 
 ## Product selection
 
-All resource topics are selected by default. Select a subset or enter one custom query. A blank query automatically discovers terms. Ydisks discovery directions include software, AI assets, ebooks and cross-domain file searches. Topics rotate across runs within the eight-page limit. Listings show the category returned by Goofish. With all topics selected, the eight slots normally cover three previously observed multi-seller queries, three new phrases extracted from listings and two rotating scenarios. Missing evidence is filled with scenario terms. Scheduled and manual runs share the same history. The board shows the seller’s stated file format or cloud delivery evidence. Cloud searches use goofish-cli with the first account in the saved account order. The worker reads one page per keyword and globally orders matching cards from all selected topics by wants after deduplication when wants are prioritized, then checks up to twenty distinct items in sequential batches for downloadable digital products. The default ranking compares wants, then collections, then views in descending order. The board shows the source and collection time and retains the last result after a platform access error. On an access restriction, collection stops immediately. Verified eligible items form a partial board with a verification count. If none qualify, the previous board and its timestamp are retained. Open Scheduled Tasks in the strategy header to manage schedules. Open Share Import beside the ranking to paste an item link or shared text.
-
-The selection page starts with a price range of CNY 0–5. Save a custom default or create multiple weekly schedules, each with its own filters, weekdays and Beijing time. Schedules due in the same minute enter the queue separately. The manual search button shows progress and platform errors.
-
-Selection runs a headed browser on demand and checks listings sequentially. The browser group has a 704 MiB memory limit and requires 768 MiB of available system memory to start. systemd clears its private temporary files on exit.
-
-When sorting by wants, a run can reuse up to four details verified within the past thirty minutes in the same account’s preceding cloud results. Matching listings must have the same card text, price and seller, plus a current wants count. Reused collections and views show their original observation time.
+The sitewide cloud-delivery ranking awaits a verified source. Selection schedules remain dormant until such a source is available. The default price range is CNY 0.5–5. The separate historical view filters previously collected listings by saved price, sorting and explicit cloud-drive delivery evidence. Share imports and watched-item checks remain available.
 
 ### Recent growth
 

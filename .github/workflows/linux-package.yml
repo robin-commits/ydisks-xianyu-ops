@@ -76,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create v1.1.0-ops.51 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Ydisks · 付款发货默认使用发货模板' \
-            --notes '新建付款发货规则和追加内容默认使用发货模板。此版本包含近 3 天多卖家升温榜和 7 天试卖对比。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
+          gh release create v1.1.0-ops.52 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Ydisks · 全站选品来源状态与网盘发货筛选' \
+            --notes '移除按主题及搜索词采集的入口与后台任务。全站榜显示来源状态，旧数据单独展示，默认价格 0.5 至 5 元，付款发货规则默认使用发货模板。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
             ydisks-linux-amd64.tar.gz SHA256SUMS

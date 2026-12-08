@@ -1,4 +1,4 @@
-// 只观察普通闲鱼网页返回给当前账号的搜索或商品响应。
+// 只观察普通闲鱼网页返回给当前账号的商品详情响应。
 const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require(path.resolve('playwright-runtime/amd64/playwright-driver/package'));
@@ -6,6 +6,7 @@ const root = 'https://www.goofish.com';
 let stage='browser';
 async function main() {
   const job = JSON.parse(fs.readFileSync(0, 'utf8'));
+  if (job.mode !== 'item') throw Error('unsupported reader mode');
   const executable = process.env.SELECTION_CHROMIUM;
   const browser = await chromium.launch({executablePath:executable, headless:true});
   try {
@@ -17,9 +18,8 @@ async function main() {
     stage='session';
     await context.addCookies(cookies);
     const page = await context.newPage();
-    const search = job.mode==='search';
-    const api = search?'mtop.taobao.idlemtopsearch.pc.search':'mtop.taobao.idle.pc.detail';
-    const url = search ? root+'/search?q='+encodeURIComponent(job.query) : root+'/item?id='+encodeURIComponent(job.item);
+    const api = 'mtop.taobao.idle.pc.detail';
+    const url = root+'/item?id='+encodeURIComponent(job.item);
     stage='page_response';
     const platformBlocked = /非法访问|请使用正常浏览器访问闲鱼|安全验证|验证码校验|异常访问/;
     // 识别平台主动展示的限制页后直接报告，不等待接口超时。
@@ -33,7 +33,7 @@ async function main() {
         const u=new URL(response.url());
         if(!['h5api.m.goofish.com','h5api.m.taobao.com'].includes(u.hostname)||u.pathname.toLowerCase()!=='/h5/'+api+'/1.0/') return false;
         const raw=new URLSearchParams(response.request().postData()||'').get('data')||u.searchParams.get('data');
-        try{const d=JSON.parse(raw);return search?d.keyword===job.query&&Number(d.pageNumber)===1:String(d.itemId)===job.item}catch{return false}
+        try{const d=JSON.parse(raw);return String(d.itemId)===job.item}catch{return false}
       },{timeout:32000}), denied]),
       page.goto(url,{waitUntil:'domcontentloaded',timeout:32000})
     ]).catch(async err=>{
