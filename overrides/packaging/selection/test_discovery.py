@@ -36,7 +36,7 @@ class SourceTests(unittest.TestCase):
                 job=db.execute('SELECT * FROM jobs').fetchone()
                 self.assertEqual(job['state'],'blocked')
                 self.assertEqual(service.run_job(job)[1],'blocked')
-                self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0],1)
+                self.assertEqual([r[0] for r in db.execute('SELECT kind FROM jobs ORDER BY id')],['search','sample'])
 
     def test_historical_items_are_separate_filtered_and_sorted(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(service,'DATABASE',str(Path(tmp)/'selection.db')):

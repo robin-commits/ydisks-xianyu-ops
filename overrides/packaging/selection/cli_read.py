@@ -16,6 +16,7 @@ from goofish_cli.core.errors import AuthRequiredError, BlockedError, GoofishErro
 from playwright.async_api import async_playwright, TimeoutError as BrowserTimeout
 sys.path.append(str(Path(__file__).resolve().parent))
 from market import product, PlatformStop
+from sample_board import cards_from_links
 
 DENIED = re.compile("请使用正常浏览器访问闲鱼|非法访问|异常访问|安全验证|验证码校验")
 
@@ -51,8 +52,10 @@ async def read_one(operation, timeout):
         return None
 
 
-async def detail_batch(ids, results):
-    for item_id in ids:
+async def detail_batch(ids, results, spaced=False):
+    for pos,item_id in enumerate(ids):
+        if spaced and pos:
+            await asyncio.sleep(5)
         raw = await read_one(view._run(item_id), 35)
         if raw is not None:
             try:
@@ -66,14 +69,14 @@ async def read_batch(job):
     rows = []
     stopped = None
     try:
-        await detail_batch(job['ids'], rows)
+        await detail_batch(job['ids'], rows,job.get('spaced',False))
     except (PlatformStop, AuthRequiredError, RateLimitedError, BlockedError, RiskControlError) as exc:
         stopped = stop_code(exc)
     return dict(rows=rows, stopped=stopped)
 
 
 async def read(job):
-    if job.get('mode') not in ('item', 'detail_batch'):
+    if job.get('mode') not in ('item', 'detail_batch','recommendations'):
         raise ValueError('仅支持商品详情')
     parts = [part.strip().partition("=") for part in job.pop("cookie").split(";")]
     cookies = [dict(name=name, value=value, domain=".goofish.com", path="/", secure=True)
@@ -109,6 +112,21 @@ async def read(job):
                         await page.close()
 
             view.goofish_page = goofish_page
+            if job["mode"] == 'recommendations':
+                # 仅读取首页已渲染的商品链接，不翻页、不触发关键词搜索。
+                async with goofish_page() as page:
+                    response=await page.goto('https://www.goofish.com/',wait_until='domcontentloaded')
+                    if response and response.status in (401,403,429):
+                        raise PlatformStop({401:'LOGIN_REQUIRED',403:'PLATFORM_ACCESS_DENIED',429:'RATE_LIMITED'}[response.status])
+                    links=page.locator('a[href*="/item?"],a[href^="item?"]')
+                    try:
+                        await links.first.wait_for(state='attached',timeout=12000)
+                    except BrowserTimeout:
+                        if '/login' in urlsplit(page.url).path:
+                            raise PlatformStop('LOGIN_REQUIRED')
+                    raw=await links.evaluate_all("""nodes => nodes.map(a=>({url:a.href,text:a.innerText,
+                        alt:a.querySelector('img')?.alt||''}))""")
+                    return dict(rows=cards_from_links(raw),stopped=None)
             if job["mode"] == 'detail_batch':
                 return await read_batch(job)
             return await view._run(job["item"])

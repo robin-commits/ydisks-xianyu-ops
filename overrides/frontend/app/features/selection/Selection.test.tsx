@@ -20,6 +20,8 @@ it('全站网盘榜等待真实来源，策略和排期均无探索方向或搜�
  const reason='尚未接入可验证的闲鱼全站网盘发货商品榜';
  api.get.mockResolvedValue({options,ranking_source:{available:false,reason},schedules:[],active_manual:null,jobs:[],snapshot:null,ranked:[],imports:[],listings:[]});
  render(<Selection/>);
+ expect((await screen.findByRole('button',{name:'采集样本热度榜'})).getAttribute('aria-pressed')).toBe('true');
+ fireEvent.click(screen.getByRole('button',{name:'全站网盘发货热榜'}));
  expect(await screen.findByText(reason)).toBeTruthy();
  expect((screen.getByLabelText('最低价（元）') as HTMLInputElement).value).toBe('0.5');
  fireEvent.click(screen.getByRole('button',{name:'定时任务'}));
@@ -193,4 +195,20 @@ it('全量快照到达后展示真实排名，缺指标时收起商品列表',as
  render(<Selection/>);
  expect(await screen.findByText('缺少排序指标')).toBeTruthy();
  expect(screen.queryByLabelText('第 1 名')).toBeNull();
+});
+
+// 验证没有全站快照时按真实样本展示，手动采集携带当前策略。
+it('样本榜使用实际覆盖件数，并可在没有完整来源时采集',async()=>{
+ cleanup();
+ const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ const item={item_id:'100001',title:'已核验的网盘图纸',price:'2',url:'/',images:[],seller:'测试卖家',seller_url:'/',want_count:20};
+ const sample={...options,total:23,checked:6,eligible:2,missing:1,captured:1700000000,items:[item]};
+ api.get.mockResolvedValue({options,sample_board:sample,ranking_source:{available:false,reason:'未接入'},schedules:[],jobs:[],ranked:[],imports:[],listings:[]});
+ api.post.mockResolvedValue({});
+ render(<Selection/>);
+ expect(await screen.findByText('已核验的网盘图纸')).toBeTruthy();
+ expect(screen.getByText(/累计看到 23 件/).textContent).toContain('已有详情 6 件');
+ expect(screen.getByText(/累计看到 23 件/).textContent).toContain('缺少想要数据 1 件');
+ fireEvent.click(screen.getByRole('button',{name:'立即采集'}));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'sample',options}})));
 });

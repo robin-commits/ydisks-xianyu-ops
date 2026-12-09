@@ -12,7 +12,7 @@ import urllib.request
 base = "http://127.0.0.1:59188"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 health = json.load(client.open(base + "/health", timeout=4))
-assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.53"
+assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.54"
 page = client.open(base + "/", timeout=4).read()
 assert b"/static/assets/" in page
 payload = json.dumps({"password": secrets.token_urlsafe(24)}).encode()
@@ -22,6 +22,7 @@ assert json.load(client.open(request, timeout=8))["success"]
 selection = json.load(client.open(base + "/api/v1/selection", timeout=8))
 assert selection["heat_history"]["directions"]["ranked"] == []
 assert selection["options"]["minimum"] == "0.5" and selection["options"]["maximum"] == "5"
+assert selection["sample_board"]["total"]==0 and selection["sample_board"]["items"]==[]
 assert not selection["ranking_source"]["available"]
 assert not {"topics","category","keyword"}.intersection(selection["options"])
 report = urllib.request.Request(base + "/api/v1/selection", data=b'{"action":"trial_report"}',
