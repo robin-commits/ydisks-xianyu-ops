@@ -20,7 +20,7 @@ type ScheduleDraft = {id:string; isNew:boolean; options:Options};
 type Job = {id:number;kind:string;state:string;message:string;created:number};
 type Listing={item:string;target:string;batch:string;status?:string;row_status?:string;target_item?:string;error_message?:string;failure_kind?:string};
 // 样本统计以当前用户实际见过的商品 ID 去重，缺指标单独显示。
-type SampleBoard={sort:Metric;minimum:string;maximum:string;total:number;checked:number;eligible:number;missing:number;captured?:number|null;items:Product[]};
+type SampleBoard={sort:Metric;minimum:string;maximum:string;total:number;checked:number;eligible:number;missing:number;captured?:number|null;page?:number;page_size?:number;pages?:number;items:Product[]};
 type Board={sample_hold?:string|null;sample_board?:SampleBoard;sample_job?:Job|null;options:Options;schedules:Schedule[];ranking_source:{available:boolean;reason:string;items?:Product[];total?:number;eligible?:number;missing?:number;as_of?:number;source_url?:string};jobs:Job[];active_manual:Job|null;
  pause?:{until:number;reason:string}|null;heat_history?:HeatHistory;snapshot:Snapshot|null;ranked:Product[];imports:Product[];listings:Listing[]};
 const panel='rounded-2xl border border-slate-200 bg-white p-5 shadow-sm';
@@ -30,6 +30,8 @@ const strategyField = field + ' block box-border h-10';
 const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 disabled:opacity-50';
 const primary='rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50';
 const days=['一','二','三','四','五','六','日'];
+// 商品列表每页展示十件，样本榜由服务器仅返回当前页的完整详情。
+const pageSize=10;
 const states:Record<string,string>={queued:'排队中',running:'正在读取闲鱼',done:'已完成',partial:'部分完成',blocked:'读取已中断',failed:'失败'};
 const post=(action:string,input:Record<string,unknown>={})=>runContractRequest(signal=>contractClient.POST('/api/v1/selection',{body:{action,...input},signal}));
 const quote=(cell:string)=>'"'+cell.replace(/"/g,'""')+'"';
@@ -108,6 +110,13 @@ export default function Selection(){
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  // 收起任务区时保留编辑中的排期，切换结果页签也不会丢失草稿。
  const [schedulesOpen,setSchedulesOpen]=useState(false);
+ // 辅助分析入口收进菜单，分享导入固定放在顶部操作区。
+ const [analysisOpen,setAnalysisOpen]=useState(false);
+ // 本地列表页码与服务端样本页码分别由当前列表和读取请求持有。
+ const [listPage,setListPage]=useState(1);
+ const samplePage=useRef(1);
+ // 打开分享导入后将输入焦点放到粘贴框。
+ const shareInput=useRef<HTMLInputElement>(null);
  const [draft,setDraft]=useState<ScheduleDraft>();
  const [publishing,setPublishing]=useState('');
  const publishLock=useRef(false);
@@ -116,8 +125,10 @@ export default function Selection(){
  const readVersion=useRef(0);
  const load=useCallback(async()=>{
    const version=++readVersion.current;
-   const next=await runContractRequest(signal=>contractClient.GET('/api/v1/selection',{signal})) as unknown as Board;
-   if(mounted.current&&version===readVersion.current){setBoard(next);setForm(prev=>prev??next.options)}
+   const next=(samplePage.current===1
+    ?await runContractRequest(signal=>contractClient.GET('/api/v1/selection',{signal}))
+    :await post('sample_page',{page:samplePage.current})) as unknown as Board;
+   if(mounted.current&&version===readVersion.current){setBoard(next);setForm(prev=>prev??next.options);samplePage.current=next.sample_board?.page??1}
  },[]);
  useEffect(()=>{mounted.current=true;
    Promise.all([getAccountDetails(),getAccountOrder()]).then(([all,order])=>{
@@ -132,6 +143,13 @@ export default function Selection(){
  // 优先展示能读取的真实数据，完整来源和采集样本的范围独立。
  const tab=chosenTab??(board?.ranking_source?.available?'global':'sample');
  const shownProducts=tab==='sample'?board?.sample_board?.items??[]:tab==='global'?board?.ranking_source?.items??[]:tab==='imports'?board?.imports??[]:board?.ranked??[];
+ // 样本沿用服务器的全局排名，其余已加载列表按当前页切片。
+ const productCount=tab==='sample'&&board?.sample_board?board.sample_board.eligible-board.sample_board.missing:shownProducts.length;
+ const totalPages=tab==='sample'?board?.sample_board?.pages??1:Math.max(1,Math.ceil(productCount/pageSize));
+ const currentPage=tab==='sample'?board?.sample_board?.page??1:Math.min(listPage,totalPages);
+ const pageProducts=tab==='sample'?shownProducts:shownProducts.slice((currentPage-1)*pageSize,currentPage*pageSize);
+ const listVisible=['sample','global','ranked','imports'].includes(tab);
+ useEffect(()=>{setListPage(1);setAnalysisOpen(false);if(tab==='imports')shareInput.current?.focus()},[tab]);
  const poll=working||board?.listings.some(entry=>entry.target===target&&isBatchInProgress(entry.status));
  useEffect(()=>{
    if(!poll)return;
@@ -187,7 +205,16 @@ export default function Selection(){
    }
  }
  return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
-  <header className="flex flex-wrap items-center justify-between gap-3"><h1 className="flex items-center gap-2 text-2xl font-semibold text-slate-900"><Compass size={25}/>选品推荐</h1><span className="text-sm text-slate-500">采集账号　{accounts[0]?.nickname||'—'}</span></header>
+  <header className="flex flex-wrap items-center justify-between gap-3">
+   <h1 className="flex items-center gap-2 text-2xl font-semibold text-slate-900"><Compass size={25}/>选品推荐</h1>
+   <div className="flex flex-wrap items-center gap-2">
+    <button type="button" className={primary} disabled={!board||busy||working} onClick={()=>{setTab('imports');shareInput.current?.focus()}}>分享导入</button>
+    <button type="button" className={button} disabled={!form||busy||working} onClick={()=>void perform(async()=>{
+     await post('sample',{options:form!});samplePage.current=1;setTab('sample');setMessage('采集任务已提交');
+    })}>{working&&board?.sample_job&&['queued','running'].includes(board.sample_job.state)?'正在采集…':'立即采集'}</button>
+    <span className="text-sm text-slate-500">采集账号　{accounts[0]?.nickname||'—'}</span>
+   </div>
+  </header>
   {error&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
   {message&&<p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
   {!form||!board?<p>{error?'选品数据暂不可用':'正在读取选品策略…'}</p>:<>
@@ -203,9 +230,6 @@ export default function Selection(){
    </div>
    <StrategyFields form={form} onChange={setForm} />
    <div className="mt-4 flex flex-wrap gap-2">
-    <button className={primary} disabled={busy||working} onClick={()=>void perform(async()=>{
-     await post('sample',{options:form});setTab('sample');setMessage('采集任务已提交');
-    })}>{working&&board.sample_job&&['queued','running'].includes(board.sample_job.state)?'正在采集…':'立即采集'}</button>
     <button className={button} disabled={busy} onClick={()=>perform(async()=>{await post('save_defaults',{options:form});setMessage('默认策略已保存')})}>保存默认策略</button>
    </div>
    {board.sample_hold&&!board.pause&&<p role="status" className="mt-2 text-sm text-amber-700">定时采集已暂停。确认账号可正常访问闲鱼后，可点击立即采集恢复。</p>}
@@ -246,8 +270,17 @@ export default function Selection(){
   <section className={panel}><div className="flex flex-wrap items-center justify-between gap-3">
    <div className="flex flex-wrap gap-2"><button type="button" aria-pressed={tab==='sample'} className={tab==='sample'?primary:button} onClick={()=>setTab('sample')}>采集样本热度榜</button>
     <button type="button" aria-pressed={tab==='global'} className={tab==='global'?primary:button} onClick={()=>setTab('global')}>全站网盘发货热榜</button>
-    {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={tab===k?primary:button} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'分享导入'} {board[k].length}</button>)}
-    {board.heat_history?.directions&&<button type="button" aria-pressed={tab==='materials'} className={tab==='materials'?primary:button} onClick={()=>setTab('materials')}>近 3 天升温的资料方向</button>}{board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={tab==='trends'?primary:button} onClick={()=>setTab('trends')}>近期升温</button>}{board.heat_history?.directions&&<button type="button" aria-pressed={tab==='trials'} className={tab==='trials'?primary:button} onClick={()=>setTab('trials')}>7 天试卖对比</button>}</div>
+    {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={tab===k?primary:button} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'已导入'} {board[k].length}</button>)}
+    {board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={tab==='trends'?primary:button} onClick={()=>setTab('trends')}>近期升温</button>}
+    {board.heat_history?.directions&&<div className="relative">
+     <button type="button" className={(tab==='materials'||tab==='trials'?primary:button)+' inline-flex items-center gap-1.5'} aria-expanded={analysisOpen} aria-controls="selection-more-analysis" onClick={()=>setAnalysisOpen(!analysisOpen)}>
+      {tab==='materials'?'资料方向':tab==='trials'?'试卖对比':'更多分析'}<ChevronDown size={14} aria-hidden="true"/>
+     </button>
+     {analysisOpen&&<div id="selection-more-analysis" className="absolute right-0 z-10 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+      <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50" onClick={()=>{setTab('materials');setAnalysisOpen(false)}}>近 3 天升温的资料方向</button>
+      <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50" onClick={()=>{setTab('trials');setAnalysisOpen(false)}}>7 天试卖对比</button>
+     </div>}
+    </div>}</div>
    {(((tab==='global'||tab==='sample')&&shownProducts.length>0)||tab==='ranked'||tab==='imports'||tab==='materials'||tab==='trials')&&<label className="text-sm text-slate-600">{tab==='trials'?'试卖账号':'发布到'} <select className="ml-1 rounded-lg border p-2" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
    {tab==='imports'&&<form className="mt-4 flex flex-wrap items-center gap-2" onSubmit={event=>{
      // 回车和按钮共用同一提交条件，防止轮询期间重复创建导入任务。
@@ -256,7 +289,7 @@ export default function Selection(){
      void perform(async()=>{await post('import',{text});setText('')});
    }}>
     <label htmlFor="selection-share" className="sr-only">闲鱼商品链接或分享文本</label>
-    <input id="selection-share" className="h-10 min-w-0 flex-1 rounded-lg border border-slate-300 px-3 text-sm" value={text} onChange={event=>setText(event.target.value)} placeholder="粘贴闲鱼商品链接或分享文本"/>
+    <input ref={shareInput} id="selection-share" className="h-10 min-w-0 flex-1 rounded-lg border border-slate-300 px-3 text-sm" value={text} onChange={event=>setText(event.target.value)} placeholder="粘贴闲鱼商品链接或分享文本"/>
     <button type="submit" className={button+' h-10 shrink-0'} disabled={busy||working||!text.trim()}>解析商品</button>
    </form>}
    {tab==='imports'&&board.jobs[0]?.kind==='import'&&<p role="status" className="mt-3 text-sm text-slate-600">最近导入 · {states[board.jobs[0].state]}　{board.jobs[0].message}</p>}
@@ -283,10 +316,10 @@ export default function Selection(){
    }}/>:tab==='trials'?<TrialReport key={target} target={target} call={post}/>:tab==='global'&&!shownProducts.length?<p role="status" className="py-9 text-center text-sm text-slate-600">{board.ranking_source?.reason||'尚未接入可验证的闲鱼全站网盘发货商品榜'}</p>:tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
      onEnable={enabled=>void perform(async()=>{await post('heat_enable',{enabled})})}
      onReview={()=>void perform(async()=>{await post('heat_review')})}/>:!shownProducts.length?<div className="py-9 text-center text-sm text-slate-500"><Search className="mx-auto mb-2" size={21}/>{tab==='imports'?'还没有导入商品':'暂无符合条件的虚拟商品热度记录'}</div>:
-   <ul className="mt-3 divide-y">{shownProducts.map((p,index)=>{
+   <ul className="mt-3 divide-y">{pageProducts.map((p,index)=>{
     const listing=board.listings.find(x=>x.item===p.item_id&&x.target===target);
     const key=target+'/'+p.item_id;
-    return <li key={p.item_id} className="flex flex-wrap items-center gap-3 py-3">{(tab==='global'||tab==='sample')&&<span className="min-w-5 text-sm font-semibold tabular-nums" aria-label={'第 '+(index+1)+' 名'}>{index+1}</span>}{p.images[0]&&<img src={p.images[0]} loading="lazy" referrerPolicy="no-referrer" className="h-14 w-14 rounded object-cover" alt=""/>}
+    return <li key={p.item_id} className="flex flex-wrap items-center gap-3 py-3">{(tab==='global'||tab==='sample')&&<span className="min-w-5 text-sm font-semibold tabular-nums" aria-label={'第 '+((currentPage-1)*pageSize+index+1)+' 名'}>{(currentPage-1)*pageSize+index+1}</span>}{p.images[0]&&<img src={p.images[0]} loading="lazy" referrerPolicy="no-referrer" className="h-14 w-14 rounded object-cover" alt=""/>}
    <div className="min-w-40 flex-1"><a className="font-medium" href={p.url} target="_blank" rel="noreferrer">{p.title} <ExternalLink className="inline" size={13}/></a><p className="mt-1 text-sm text-slate-600">¥{p.price}　<a href={p.seller_url} target="_blank" rel="noreferrer">{p.seller||p.seller_url}</a></p>
    {tab!=='imports'&&<p className="mt-1 flex flex-wrap gap-x-4 text-sm tabular-nums text-slate-700">
     {(Object.keys(metricLabels) as Metric[]).map(k=><span key={k}>{metricLabels[k]} {p[k]==null?'—':p[k].toLocaleString('zh-CN')}</span>)}
@@ -305,6 +338,18 @@ export default function Selection(){
     disabled={busy||Boolean(publishing)} onClick={()=>{
      if(window.confirm('从分享导入列表删除「'+p.title+'」？'))
        void perform(async()=>{await post('delete_import',{item:p.item_id});setMessage('已删除导入记录')});
-    }}>删除</button>}</li>})}</ul>}</section>
+    }}>删除</button>}</li>})}</ul>}
+   {listVisible&&productCount>0&&<nav aria-label="商品分页" className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-sm text-slate-600">
+    <span>共 {productCount} 件 · 每页 {pageSize} 件</span>
+    <div className="flex items-center gap-3">
+     <button type="button" className={button} disabled={busy||currentPage<=1} onClick={()=>{
+      if(tab==='sample')void perform(async()=>{samplePage.current=currentPage-1});else setListPage(currentPage-1);
+     }}>上一页</button>
+     <span aria-live="polite" className="tabular-nums">第 {currentPage} / {totalPages} 页</span>
+     <button type="button" className={button} disabled={busy||currentPage>=totalPages} onClick={()=>{
+      if(tab==='sample')void perform(async()=>{samplePage.current=currentPage+1});else setListPage(currentPage+1);
+     }}>下一页</button>
+    </div>
+   </nav>}</section>
   </>}</main>
 }

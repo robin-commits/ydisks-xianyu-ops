@@ -76,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create v1.1.0-ops.54 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Ydisks · 首页推荐采集与虚拟商品样本热度榜' \
-            --notes '新增无关键词的首页采集、跨批次样本排名和定时采集。页面显示去重件数、已有详情、交付依据与指标缺口。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
+          gh release create v1.1.0-ops.55 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Ydisks · 选品分页与快速分享导入' \
+            --notes '选品样本榜支持分页浏览全部符合条件的商品，每页十件。「分享导入」固定在页面标题旁，点击后直接聚焦链接粘贴框。资料方向和七天试卖对比收进更多分析。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
             ydisks-linux-amd64.tar.gz SHA256SUMS

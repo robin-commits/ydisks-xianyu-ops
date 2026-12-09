@@ -9,7 +9,7 @@ pkg="$out/ydisks-linux-amd64"
 mkdir -p "$pkg/selection/goofish_cli/core" "$pkg/units"
 cd "$src"
 export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
-go build -trimpath -buildvcs=false -ldflags='-s -w -X xianyu-go/internal/version.Version=1.1.0+item-copy.54' -o "$pkg/xianyu-server" ./cmd/server
+go build -trimpath -buildvcs=false -ldflags='-s -w -X xianyu-go/internal/version.Version=1.1.0+item-copy.55' -o "$pkg/xianyu-server" ./cmd/server
 go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$pkg/selection/selection-read" ./cmd/selection-read
 cp LICENSE NOTICE "$pkg/"
 cp "$here/install.sh" "$here/安装说明.md" "$pkg/"

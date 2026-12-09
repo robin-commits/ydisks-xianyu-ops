@@ -77,3 +77,29 @@ class SampleTests(unittest.TestCase):
             sample.remember(conn,1,[card],200002)
             self.assertEqual(sample.board(conn,1,market.DEFAULT)['captured'],200002)
             self.assertEqual(sample.board(conn,1,market.DEFAULT)['total'],1)
+
+    def test_pages_include_all_eligible_items_and_keep_stable_rank_and_user_scope(self):
+        with service.db() as conn:
+            for i in range(48):
+                service.upsert(conn,1,item(str(100000+i),want_count=i//2),False)
+            service.upsert(conn,1,item('200000',want_count=None),False)
+            service.upsert(conn,1,item('200001',price='999'),False)
+            service.upsert(conn,2,item('300000',want_count=1000),False)
+            rows=[]
+            with patch.object(service,'read_platform') as read:
+                for page in range(1,6):
+                    board=service.action(conn,1,dict(action='sample_page',page=page))['sample_board']
+                    self.assertEqual((board['page'],board['pages'],board['page_size']), (page,5,10))
+                    self.assertEqual((board['eligible'],board['missing']), (49,1))
+                    self.assertEqual(len(board['items']),10 if page<5 else 8)
+                    rows.extend(board['items'])
+                read.assert_not_called()
+            expected=sorted(rows,key=lambda row:(-row['want_count'],row['item_id']))
+            self.assertEqual(rows,expected)
+            self.assertEqual(len({row['item_id'] for row in rows}),48)
+            self.assertEqual(sample.board(conn,1,market.DEFAULT,99)['page'],5)
+            self.assertEqual(sample.board(conn,3,market.DEFAULT,9)['items'],[])
+            self.assertEqual(sample.board(conn,3,market.DEFAULT,9)['page'],1)
+            for page in (0,-1,'2',True,None,1.5):
+                with self.assertRaises(ValueError):
+                    service.action(conn,1,dict(action='sample_page',page=page))

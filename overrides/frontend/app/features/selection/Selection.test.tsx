@@ -47,7 +47,7 @@ it('在策略中展开定时任务，在分享导入中解析链接',async()=>{
  fireEvent.click(screen.getByRole('button',{name:'添加定时任务'}));
  expect(screen.getByRole('group',{name:'定时任务设置'})).toBeTruthy();
  fireEvent.click(schedule);
- fireEvent.click(screen.getByRole('button',{name:'分享导入 0'}));
+ fireEvent.click(screen.getByRole('button',{name:'已导入 0'}));
  const input=screen.getByLabelText('闲鱼商品链接或分享文本');
  const text='https://www.goofish.com/item?id=1234567';
  fireEvent.change(input,{target:{value:text}});
@@ -123,13 +123,13 @@ it('删除分享导入仅传来源 ID，取消时保留，成功后刷新计数'
  const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
  try{
   render(<Selection/>);
-  const imports=await screen.findByRole('button',{name:'分享导入 1'});
+  const imports=await screen.findByRole('button',{name:'已导入 1'});
   expect(screen.queryByRole('button',{name:'删除'})).toBeNull();
   fireEvent.click(imports);
   const remove=screen.getByRole('button',{name:'删除'});
   fireEvent.click(remove);expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(remove);
-  await screen.findByRole('button',{name:'分享导入 0'});
+  await screen.findByRole('button',{name:'已导入 0'});
   expect(screen.getByText('还没有导入商品')).toBeTruthy();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith('/api/v1/selection',
@@ -169,10 +169,12 @@ it('从升温方向展开商品和空试卖对比',async()=>{
   manual_search:null,active_manual:null,ranked:[],imports:[],snapshot:null,listings:[],heat_history:{enabled:false,watched:[],windows:{},directions}});
  api.post.mockResolvedValue({rows:[]});
  render(<Selection/>);
- fireEvent.click(await screen.findByRole('button',{name:'近 3 天升温的资料方向'}));
+ fireEvent.click(await screen.findByRole('button',{name:'更多分析'}));
+ fireEvent.click(screen.getByRole('button',{name:'近 3 天升温的资料方向'}));
  fireEvent.click(screen.getByText('拼豆图纸'));
  expect(screen.getByRole('link',{name:'拼豆图纸 PDF'}).getAttribute('href')).toContain('100001');
  expect(api.post).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'资料方向'}));
  fireEvent.click(screen.getByRole('button',{name:'7 天试卖对比'}));
  expect(await screen.findByText(/当前账号和价格下暂无试卖商品/)).toBeTruthy();
  expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'trial_report'}}));
@@ -211,4 +213,59 @@ it('样本榜使用实际覆盖件数，并可在没有完整来源时采集',as
  expect(screen.getByText(/累计看到 23 件/).textContent).toContain('缺少想要数据 1 件');
  fireEvent.click(screen.getByRole('button',{name:'立即采集'}));
  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'sample',options}})));
+});
+
+// 翻页只查询已有记录，末页保留全局名次，分享入口可直接聚焦粘贴框。
+it('全部样本可翻页，末页和上一页边界正确，顶部分享导入可直接操作',async()=>{
+ cleanup();api.post.mockReset();
+ const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ const makeItems=(start:number,length:number)=>Array.from({length},(_,index)=>({
+  item_id:String(100000+start+index),title:'分页图纸 '+(start+index),price:'2',url:'/',images:[],seller:'测试卖家',seller_url:'/',want_count:100-start-index,
+ }));
+ const sample={...options,total:281,checked:101,eligible:48,missing:0,page:1,page_size:10,pages:5,items:makeItems(1,10)};
+ const data={options,sample_board:sample,ranking_source:{available:false,reason:'未接入'},schedules:[],jobs:[],ranked:[],imports:[],listings:[]};
+ api.get.mockResolvedValue(data);
+ api.post.mockImplementation(async(_path,{body})=>({...data,sample_board:{...sample,page:body.page,items:makeItems((body.page-1)*10+1,body.page===5?8:10)}}));
+ render(<Selection/>);
+ expect(await screen.findByText('共 48 件 · 每页 10 件')).toBeTruthy();
+ expect((screen.getByRole('button',{name:'上一页'}) as HTMLButtonElement).disabled).toBe(true);
+ for(let page=2;page<=5;page++){
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  await screen.findByText('第 '+page+' / 5 页');
+  await waitFor(()=>expect((screen.getByRole('button',{name:'上一页'}) as HTMLButtonElement).disabled).toBe(false));
+ }
+ expect(screen.getAllByLabelText(/第 \d+ 名/)).toHaveLength(8);
+ expect(screen.getByLabelText('第 48 名')).toBeTruthy();
+ expect(screen.queryByLabelText('第 1 名')).toBeNull();
+ expect((screen.getByRole('button',{name:'下一页'}) as HTMLButtonElement).disabled).toBe(true);
+ fireEvent.click(screen.getByRole('button',{name:'上一页'}));
+ await screen.findByText('第 4 / 5 页');
+ await waitFor(()=>expect((screen.getByRole('button',{name:'下一页'}) as HTMLButtonElement).disabled).toBe(false));
+ expect(api.post.mock.calls.every(([,request])=>request.body.action==='sample_page')).toBe(true);
+ fireEvent.click(screen.getByRole('button',{name:'分享导入'}));
+ expect(document.activeElement).toBe(screen.getByLabelText('闲鱼商品链接或分享文本'));
+ expect(screen.getByRole('button',{name:'解析商品'})).toBeTruthy();
+});
+
+// 已导入记录翻页使用本地数据，删除末页最后一件后回到现有页面。
+it('分享导入列表分页并在删除后修正末页',async()=>{
+ cleanup();api.post.mockReset();
+ const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ const imports=Array.from({length:11},(_,index)=>({item_id:String(100000+index),title:'导入图纸 '+index,price:'2',url:'/',images:[],seller:'测试卖家',seller_url:'/'}));
+ const data={options,schedules:[],jobs:[],ranked:[],imports,listings:[]};
+ api.get.mockResolvedValue(data);
+ api.post.mockImplementation(async()=>{api.get.mockResolvedValue({...data,imports:imports.slice(0,10)});return {}});
+ const confirm=vi.spyOn(window,'confirm').mockReturnValue(true);
+ try{
+  render(<Selection/>);
+  fireEvent.click(await screen.findByRole('button',{name:'分享导入'}));
+  expect(screen.getAllByRole('button',{name:'删除'})).toHaveLength(10);
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  expect(screen.getAllByRole('button',{name:'删除'})).toHaveLength(1);
+  expect(screen.getByText('导入图纸 10')).toBeTruthy();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'删除'}));
+  await screen.findByText('第 1 / 1 页');
+  expect(screen.getAllByRole('button',{name:'删除'})).toHaveLength(10);
+ }finally{confirm.mockRestore()}
 });

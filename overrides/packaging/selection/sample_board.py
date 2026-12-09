@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS recommendation_cards(
  attempted INTEGER NOT NULL DEFAULT 0,home INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(uid,item));
 """
 DETAIL_LIMIT = 3
+PAGE_SIZE = 10
 
 
 def seed_history(conn):
@@ -71,7 +72,11 @@ def options(conn,uid,defaults):
     return json.loads(row[0]) if row else defaults
 
 
-def board(conn,uid,opts):
+def board(conn,uid,opts,page=1):
+    if type(page) is not int or page<1:
+        raise ValueError('页码必须是大于零的整数')
+    products=conn.execute('SELECT count(*) FROM products WHERE uid=?',(uid,)).fetchone()[0]
+    page=min(page,max(1,(products+PAGE_SIZE-1)//PAGE_SIZE))
     total=conn.execute("""SELECT count(*) FROM (SELECT item FROM recommendation_cards WHERE uid=?
         UNION SELECT item FROM products WHERE uid=? UNION SELECT item FROM heat_entities WHERE uid=?)""",(uid,uid,uid)).fetchone()[0]
     checked=eligible=missing=0
@@ -92,7 +97,14 @@ def board(conn,uid,opts):
                 missing+=1
                 continue
             score=tuple(-item[k] if type(item.get(k)) is int else 1 for k in keys)
-            yield (*score,item['item_id']),dict(item,file_evidence=evidence)
-    top=heapq.nsmallest(10,scored(),key=lambda entry:entry[0])
+            # 排序堆只保留指标和商品 ID，完整描述与图片仅为当前页读取。
+            yield (*score,item['item_id']),evidence
+    top=heapq.nsmallest(page*PAGE_SIZE,scored(),key=lambda entry:entry[0])
+    pages=max(1,(eligible-missing+PAGE_SIZE-1)//PAGE_SIZE)
+    page=min(page,pages)
+    items=[]
+    for score,evidence in top[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
+        row=conn.execute('SELECT body FROM products WHERE uid=? AND item=?',(uid,score[-1])).fetchone()
+        items.append(dict(json.loads(row[0]),file_evidence=evidence))
     seen=conn.execute('SELECT max(seen) FROM recommendation_cards WHERE uid=? AND home=1',(uid,)).fetchone()[0]
-    return dict(sort=opts['sort'],minimum=opts['minimum'],maximum=opts['maximum'],total=total,checked=checked,eligible=eligible,missing=missing,captured=seen,items=[entry[1] for entry in top])
+    return dict(sort=opts['sort'],minimum=opts['minimum'],maximum=opts['maximum'],total=total,checked=checked,eligible=eligible,missing=missing,captured=seen,page=page,page_size=PAGE_SIZE,pages=pages,items=items)

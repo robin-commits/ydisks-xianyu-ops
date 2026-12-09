@@ -180,7 +180,7 @@ def listing_results(conn, uid):
     return listings
 
 
-def state(conn,uid):
+def state(conn,uid,page=1):
     pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
     jobs=conn.execute('SELECT id,kind,state,message,created FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 5',(uid,)).fetchall()
     snapshot = conn.execute('SELECT metadata,items FROM heat_boards WHERE uid=?',(uid,)).fetchone()
@@ -194,7 +194,7 @@ def state(conn,uid):
     metadata = json.loads(snapshot['metadata']) if snapshot else None
     if metadata:
         metadata = {k: metadata[k] for k in ('source','captured','sort','account','partial') if k in metadata}
-    return dict(options=options,schedules=schedules,ranking_source=sitewide.view(options),sample_board=sample_board.board(conn,uid,sample_board.options(conn,uid,options)),
+    return dict(options=options,schedules=schedules,ranking_source=sitewide.view(options),sample_board=sample_board.board(conn,uid,sample_board.options(conn,uid,options),page),
                 sample_hold=next((r[0] for r in conn.execute('SELECT reason FROM sample_holds WHERE uid=?',(uid,))),None),
                 sample_job=visible_job(conn.execute("SELECT id,kind,state,created,message FROM jobs WHERE uid=? AND kind='sample' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()),
                 pause=pause_info(conn,uid),active_manual=dict(active_manual) if active_manual else None,
@@ -216,6 +216,9 @@ def enqueue(conn,uid,kind,args,slot=None):
 
 def action(conn,uid,data):
     act=data.get('action')
+    if act=='sample_page':
+        # 翻页只读取本机已保存的样本，返回同一用户的策略和任务状态。
+        return state(conn,uid,data.get('page',1))
     if act=='sitewide_product':
         # 只登记当前用户可见、符合其保存策略的真实榜单商品，供现有发布和观察流程使用。
         pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
