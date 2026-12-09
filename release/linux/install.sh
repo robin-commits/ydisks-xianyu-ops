@@ -59,6 +59,7 @@ ln -sfnT "$conf" "$root/config"
 install -d -m 0755 "$root/selection"
 cp -R "$work/selection/." "$root/selection/"
 chmod -R go+rX "$root/selection"
+install -d -o root -g "$app" -m 0750 "$root/selection/catalog"
 for unit in ydisks-selection.service ydisks-selection-browser.socket ydisks-selection-browser@.service; do
   install -m 0644 "$here/units/$unit" "/etc/systemd/system/$unit"
 done

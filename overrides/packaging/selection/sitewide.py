@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from market import HEAT_METRICS, ITEM, cloud_delivery_evidence, money, product, strategy
 
-CATALOG = Path('config/sitewide-ranking.sqlite')
+CATALOG = Path('selection/catalog/sitewide-ranking.sqlite')
 LIMIT = 10
 MAX_LINE = 65536
 NO_SOURCE = '尚未接入可验证的闲鱼全站网盘发货商品榜'

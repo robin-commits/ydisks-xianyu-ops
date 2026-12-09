@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as folder:
                     '--sha256',hashlib.sha256(path.read_bytes()).hexdigest()],cwd=root,check=True)
     ranked=json.load(client.open(base+'/api/v1/selection',timeout=8))['ranking_source']
     assert ranked['total']==ranked['eligible']==1 and ranked['items'][0]['item_id']==row['item_id']
-    (root/'config/sitewide-ranking.sqlite').unlink()
+    (root/'selection/catalog/sitewide-ranking.sqlite').unlink()
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reader:
     reader.settimeout(8)
     reader.connect("/run/ydisks-selection-browser.sock")
