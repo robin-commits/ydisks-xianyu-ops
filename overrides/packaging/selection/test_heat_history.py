@@ -10,7 +10,7 @@ import heat_history as hist
 import service
 
 def item(n=100001, **data):
-    return dict(dict(item_id=str(n), title='模板 PDF',status='在线',price='2',price_kind='fixed',seller_id=str(n+1),
+    return dict(dict(item_id=str(n), title='模板 PDF',description='百度网盘发货',status='在线',price='2',price_kind='fixed',seller_id=str(n+1),
                      category='设计素材',want_count=10,collect_count=5,browse_count=90),**data)
 
 class HeatHistoryTests(unittest.TestCase):
@@ -76,12 +76,9 @@ class HeatHistoryTests(unittest.TestCase):
             hist.set_enabled(c,1,True,int(now.timestamp())-3600)
             before=hist.watched(c,1)
             self.assertEqual(before,[r['item_id'] for r in rows[2:]])
-            hist.watch(c,1,'100001',True)
-            self.assertEqual([r['item'] for r in hist.candidate_page(c,1,1)['items']],['100001'])
-            hist.prioritize(c,1,'100001',before[0])
-            self.assertIn(before[0],[r['item'] for r in hist.candidate_page(c,1,1)['items']])
+            with self.assertRaises(ValueError):
+                hist.watch(c,1,'100001',True)
             self.assertEqual(len(hist.watched(c,1)),10)
-            hist.prioritize(c,1,before[0],'100001')
             service.schedule(c,now)
             service.schedule(c,now)
             self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE kind='review_heat'").fetchone()[0],1)

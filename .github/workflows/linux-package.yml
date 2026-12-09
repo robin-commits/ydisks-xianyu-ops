@@ -78,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create v1.1.0-ops.58 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Ydisks · 采集排期、批次历史与重点复查' \
-            --notes '采集热度榜支持定时采集，历史按实际批次展示。近期升温按同一筛选范围比较真实净增，候选名单与最多十件的重点复查分开管理。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
+          gh release create v1.1.0-ops.59 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Ydisks · 采集历史与重点复查' \
+            --notes '采集仅保存符合价格与网盘发货条件的商品。历史采集按商品展示最近实际观测，近期升温比较真实净增。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
             ydisks-linux-amd64.tar.gz SHA256SUMS

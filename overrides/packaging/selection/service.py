@@ -99,8 +99,10 @@ def setup():
             conn.execute('DROP TABLE IF EXISTS discovery_terms')
             conn.execute('PRAGMA user_version=4')
         if conn.execute('PRAGMA user_version').fetchone()[0] == 4:
-            sample_board.seed_history(conn)
             conn.execute('PRAGMA user_version=5')
+        if conn.execute('PRAGMA user_version').fetchone()[0] == 5:
+            sample_board.migrate(conn)
+            conn.execute('PRAGMA user_version=6')
 
 
 def save_legacy_schedule(conn, uid, options):
@@ -197,7 +199,7 @@ def state(conn,uid,page=1):
     if metadata:
         metadata = {k: metadata[k] for k in ('source','captured','sort','account','partial') if k in metadata}
     sample_opts=sample_board.options(conn,uid,options)
-    history_total=conn.execute("SELECT count(*) FROM jobs WHERE uid=? AND kind='sample'",(uid,)).fetchone()[0]
+    history_total=conn.execute("SELECT count(*) FROM collection_history WHERE uid=?",(uid,)).fetchone()[0]
     result=dict(history_total=history_total,options=options,schedules=schedules,ranking_source=sitewide.view(options),sample_board=sample_board.board(conn,uid,sample_opts,page),
                 sample_hold=next((r[0] for r in conn.execute('SELECT reason FROM sample_holds WHERE uid=?',(uid,))),None),
                 sample_job=visible_job(conn.execute("SELECT id,kind,state,created,message FROM jobs WHERE uid=? AND kind='sample' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()),
@@ -208,13 +210,6 @@ def state(conn,uid,page=1):
                 snapshot=metadata,
                 imports=[json.loads(r['body']) for r in conn.execute('SELECT body FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
                 listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),sample_opts['minimum'],sample_opts['maximum'],sample_opts['sort']))
-    # 只为本次响应中可见的商品查询候选标记，候选名单独立分页。
-    heat=result['heat_history']
-    ids={p['item_id'] for rows in (result['sample_board']['items'],result['ranking_source'].get('items',[]),
-                                    result['imports'],result['ranked']) for p in rows}
-    ids.update(r['item'] for rows in heat['rising_windows'].values() for r in rows)
-    heat['saved_visible']=[row[0] for row in conn.execute("""SELECT item FROM heat_candidates
-        WHERE uid=? AND item IN (SELECT value FROM json_each(?))""",(uid,json.dumps(sorted(ids))))]
     return result
 
 
@@ -229,8 +224,6 @@ def enqueue(conn,uid,kind,args,slot=None):
 
 def action(conn,uid,data):
     act=data.get('action')
-    if act=='candidate_page':
-        return heat_history.candidate_page(conn,uid,data.get('page',1))
     if act=='sample_history':
         return sample_board.history(conn,uid,data.get('page',1))
     if act=='sample_page':
@@ -243,8 +236,7 @@ def action(conn,uid,data):
         item=next((p for p in board['items'] if p['item_id']==data.get('item')),None)
         if item is None:
             raise ValueError('当前榜单已更新，请刷新重新选择')
-        upsert(conn,uid,item,False)
-        heat_history.observe(conn,uid,item,board['as_of'],'detail')
+        store_reading(conn,uid,item,board['as_of'],'全站来源',strategy(json.loads(pref[0]) if pref else {}))
         return {'product':item}
     if act=='sample':
         opts=strategy(data.get('options',{}))
@@ -263,13 +255,11 @@ def action(conn,uid,data):
         if not product_row:
             raise ValueError('请先从分享导入核验该商品')
         return {'product':json.loads(product_row[0])}
-    if act in ('heat_watch','heat_enable','heat_review','heat_prioritize'):
+    if act in ('heat_watch','heat_enable','heat_review'):
         if not conn.in_transaction:
             conn.execute('BEGIN IMMEDIATE')
         if act=='heat_watch':
             heat_history.watch(conn,uid,data.get('item'),data.get('selected'))
-        elif act=='heat_prioritize':
-            heat_history.prioritize(conn,uid,data.get('item'),data.get('replace'))
         elif act=='heat_enable':
             heat_history.set_enabled(conn,uid,data.get('enabled'),int(time.time()))
         elif heat_history.watched(conn,uid):
@@ -307,9 +297,9 @@ def action(conn,uid,data):
         source=data.get('source')
         if inserted and source in ('rising','wanted'):
             if source=='wanted':
-                snap=conn.execute('SELECT metadata,items FROM heat_boards WHERE uid=?',(uid,)).fetchone()
-                valid=snap and json.loads(snap['metadata']).get('sort')=='want_count' and any(
-                    r.get('item_id')==item for r in json.loads(snap['items']))
+                opts=current_options(conn,uid)
+                current=json.loads(conn.execute('SELECT body FROM products WHERE uid=? AND item=?',(uid,item)).fetchone()[0])
+                valid=opts['sort']=='want_count' and current.get('want_count') is not None and sample_board.eligible_evidence(current,opts)
             else:
                 pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
                 opts=strategy(json.loads(pref[0]) if pref else {})
@@ -324,6 +314,23 @@ def action(conn,uid,data):
         return {'batch':saved}
     else:raise ValueError('未知选品操作')
     return {'ok':True}
+
+def current_options(conn,uid):
+    pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
+    return sample_board.options(conn,uid,strategy(json.loads(pref[0]) if pref else {}))
+
+
+def store_reading(conn,uid,item,at,source,opts,imported=False):
+    evidence=sample_board.eligible_evidence(item,opts)
+    if not evidence:
+        sample_board.discard(conn,uid,item['item_id'])
+        if imported:
+            upsert(conn,uid,item,True)
+        return False
+    upsert(conn,uid,item,imported)
+    sample_board.record(conn,uid,item,at,source,evidence)
+    return bool(heat_history.observe(conn,uid,item,at,'detail'))
+
 
 def upsert(conn,uid,item,imported):
     conn.execute("""INSERT INTO products VALUES(?,?,?,?) ON CONFLICT(uid,item) DO UPDATE SET
@@ -391,6 +398,7 @@ def review_heat(uid, scheduled):
         if scheduled and not conn.execute('SELECT 1 FROM heat_tracking WHERE uid=? AND enabled=1',(uid,)).fetchone():
             return '定时复查已暂停', 'done'
         ids = heat_history.watched(conn,uid)
+        opts=current_options(conn,uid)
     account = stopped = None
     recorded = 0
     for start in range(0,len(ids),5):
@@ -406,9 +414,7 @@ def review_heat(uid, scheduled):
                 if row['item_id'] not in batch:
                     raise ValueError('复查商品 ID 不匹配')
                 row['detail_checked_at']=captured
-                cache_detail(conn,uid,account,row)
-                upsert(conn,uid,row,False)
-                if heat_history.observe(conn,uid,row,captured,'detail'):
+                if store_reading(conn,uid,row,captured,'重点复查',opts):
                     recorded += 1
         if stopped:
             break
@@ -419,8 +425,8 @@ def review_heat(uid, scheduled):
     return message,status
 
 
-def collect_sample(uid,opts,job_id=None):
-    # 每轮一页推荐、至多三个缺少详情的 ID，串行读取；平台中断后不追加读取。
+def collect_sample(uid,opts):
+    # 每轮读取一页推荐和至多三个商品详情；平台中断后不追加读取。
     account,cards,stop=read_batch(uid,mode='recommendations',expected_account=None)
     if stop:
         with db() as conn:
@@ -428,10 +434,8 @@ def collect_sample(uid,opts,job_id=None):
         return stop,'blocked'
     now=int(time.time())
     with db() as conn:
-        if job_id is not None:
-            sample_board.record_home(conn,uid,job_id,cards)
-        sample_board.remember(conn,uid,cards,now)
-        ids=sample_board.next_details(conn,uid,opts,now)
+        conn.execute('INSERT OR REPLACE INTO sample_status VALUES(?,?)',(uid,now))
+        ids=sample_board.next_details(conn,uid,cards,opts)
     details=[]
     if ids:
         time.sleep(5)
@@ -442,17 +446,8 @@ def collect_sample(uid,opts,job_id=None):
                 if item['item_id'] not in ids:
                     raise ValueError('推荐商品 ID 不匹配')
                 item['detail_checked_at']=captured
-                upsert(conn,uid,item,False)
-                cache_detail(conn,uid,account,item)
-                heat_history.observe(conn,uid,item,captured,'detail')
-            if job_id is not None:
-                sample_board.record_details(conn,job_id,details)
-            attempted=[item['item_id'] for item in details] if stop else ids
-            conn.executemany('UPDATE recommendation_cards SET attempted=? WHERE uid=? AND item=?',
-                             ((captured,uid,item) for item in attempted))
+                store_reading(conn,uid,item,captured,'首页采集',opts)
     with db() as conn:
-        if job_id is not None and not ids:
-            sample_board.record_details(conn,job_id,[])
         if stop:
             conn.execute('INSERT OR REPLACE INTO sample_holds VALUES(?,?)',(uid,stop))
         else:
@@ -470,15 +465,14 @@ def run_job(job):
     uid=job['uid']
     opts=json.loads(job['args'])
     if job['kind']=='sample':
-        return collect_sample(uid,strategy(opts),job['id'])
+        return collect_sample(uid,strategy(opts))
     if job['kind']=='sitewide':
         board=sitewide.view(opts)
         if not board['available'] or board['missing']:
             return board['reason'],'blocked'
         with db() as conn:
             for item in board['items']:
-                upsert(conn,uid,item,False)
-                heat_history.observe(conn,uid,item,board['as_of'],'detail')
+                store_reading(conn,uid,item,board['as_of'],'全站来源',strategy(opts))
         return f"价格范围内 {board['eligible']} 件，已记录前 {len(board['items'])} 件",'done'
     if job['kind']=='review_heat':
         return review_heat(uid,bool(job['slot']))
@@ -492,10 +486,9 @@ def run_job(job):
             return stop_message(uid,exc.code,'分享详情'),'blocked'
         detail=product(raw,item)
         with db() as conn:
-            cache_detail(conn,uid,account,dict(detail,detail_checked_at=int(time.time())))
-            detail['detail_checked_at']=int(time.time())
-            upsert(conn,uid,detail,True)
-            heat_history.observe(conn,uid,detail,int(time.time()),'detail')
+            at=int(time.time())
+            detail['detail_checked_at']=at
+            store_reading(conn,uid,detail,at,'分享导入',current_options(conn,uid),imported=True)
         return '已导入商品和卖家链接 · 检索账号 '+account, 'done'
     return RANKING_UNAVAILABLE, 'blocked'
 
@@ -543,7 +536,7 @@ def worker():
             conn.execute('UPDATE jobs SET state=?,message=? WHERE id=?',(status,message[:300],job['id']))
             conn.execute('DELETE FROM detail_cache WHERE checked<?',(int(time.time())-1800,))
             conn.execute("DELETE FROM heat_samples WHERE uid=? AND at<?",(job['uid'],int(time.time())-30*heat_history.DAY))
-            conn.execute("DELETE FROM jobs WHERE uid=? AND kind!='sample' AND id NOT IN (SELECT id FROM jobs WHERE uid=? AND kind!='sample' ORDER BY id DESC LIMIT 100) AND created<?",
+            conn.execute("DELETE FROM jobs WHERE uid=? AND id NOT IN (SELECT id FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 100) AND created<?",
                          (job['uid'],job['uid'],int(time.time())-86400))
 
 class Handler(BaseHTTPRequestHandler):

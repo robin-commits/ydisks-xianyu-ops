@@ -25,7 +25,6 @@ CREATE TABLE IF NOT EXISTS heat_samples(
  want_count INTEGER,collect_count INTEGER,browse_count INTEGER,source TEXT NOT NULL,
  PRIMARY KEY(uid,item,at));
 CREATE INDEX IF NOT EXISTS heat_samples_recent ON heat_samples(uid,at,item);
-CREATE TABLE IF NOT EXISTS heat_candidates(uid INTEGER NOT NULL,item TEXT NOT NULL,PRIMARY KEY(uid,item));
 CREATE TABLE IF NOT EXISTS heat_tracking(uid INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,changed INTEGER NOT NULL);
 """
 
@@ -80,7 +79,7 @@ def set_enabled(conn, uid, enabled, now):
     if type(enabled) is not bool:
         raise ValueError('复查状态无效')
     current = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
-    if enabled and current is None and not watched(conn,uid) and not conn.execute('SELECT 1 FROM heat_candidates WHERE uid=? LIMIT 1',(uid,)).fetchone():
+    if enabled and current is None and not watched(conn,uid):
         # 初次启用只从实际样本榜选取，人工选择的名单优先。
         pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
         defaults={**DEFAULT,**(json.loads(pref[0]) if pref else {})}
@@ -94,17 +93,6 @@ def set_enabled(conn, uid, enabled, now):
 def watched(conn, uid):
     return [row[0] for row in conn.execute('SELECT item FROM heat_entities WHERE uid=? AND watched=1 ORDER BY item',(uid,))]
 
-def candidate_page(conn, uid, page):
-    if type(page) is not int or page<1:
-        raise ValueError('请选择有效的候选页码')
-    total=conn.execute('SELECT count(*) FROM heat_candidates WHERE uid=?',(uid,)).fetchone()[0]
-    page=min(page,max(1,(total+9)//10))
-    rows=conn.execute("""SELECT c.item,e.title FROM heat_candidates c
-        JOIN heat_entities e ON c.uid=e.uid AND c.item=e.item WHERE c.uid=? ORDER BY c.rowid DESC
-        LIMIT 10 OFFSET ?""",(uid,(page-1)*10))
-    return dict(items=[dict(row) for row in rows],page=page,total=total)
-
-
 def watch(conn, uid, key, selected):
     if type(selected) is not bool or not isinstance(key,str) or not ITEM.fullmatch(key):
         raise ValueError('请选择有效的观察商品')
@@ -117,34 +105,10 @@ def watch(conn, uid, key, selected):
             conn.execute('INSERT INTO heat_entities(uid,item,title,seller,seller_id,category) VALUES(?,?,?,?,?,?)',
                          (uid,key,item['title'][:280],item.get('seller'),item.get('seller_id'),item.get('category')))
         keys = watched(conn,uid)
-        if key in keys or conn.execute('SELECT 1 FROM heat_candidates WHERE uid=? AND item=?',(uid,key)).fetchone():
-            return
-        if len(keys)>=LIMIT:
-            conn.execute('INSERT INTO heat_candidates VALUES(?,?)',(uid,key))
-            return
-    else:
-        conn.execute('DELETE FROM heat_candidates WHERE uid=? AND item=?',(uid,key))
+        if key not in keys and len(keys)>=LIMIT:
+            raise ValueError('重点复查已满 10 件，请先移出一件')
     conn.execute('UPDATE heat_entities SET watched=? WHERE uid=? AND item=?',(int(selected),uid,key))
 
-
-def prioritize(conn, uid, key, replace):
-    # 调用方持有写事务，替换同时更新两个商品，旧商品回到候选。
-    if not isinstance(key,str) or not ITEM.fullmatch(key):
-        raise ValueError('请选择候选商品')
-    keys=watched(conn,uid)
-    if key in keys:
-        return
-    if not conn.execute('SELECT 1 FROM heat_candidates WHERE uid=? AND item=?',(uid,key)).fetchone():
-        raise ValueError('候选名单已变化，请刷新')
-    if replace is not None and replace not in keys:
-        raise ValueError('重点复查名单已变化，请刷新')
-    if len(keys)>=LIMIT and replace is None:
-        raise ValueError('请选择要换出的重点商品')
-    if replace is not None:
-        conn.execute('INSERT INTO heat_candidates VALUES(?,?)',(uid,replace))
-        conn.execute('UPDATE heat_entities SET watched=0 WHERE uid=? AND item=?',(uid,replace))
-    conn.execute('DELETE FROM heat_candidates WHERE uid=? AND item=?',(uid,key))
-    conn.execute('UPDATE heat_entities SET watched=1 WHERE uid=? AND item=?',(uid,key))
 
 def due(conn, now):
     # 服务恢复后，可在当次预定时间后一小时内补入队；slot 由数据库唯一约束去重。
@@ -214,6 +178,5 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
         rising_windows[str(days)]=[dict(row,rising_sellers=len(sellers[row['category']])) for row in rising[:50]]
     cfg = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
     last = conn.execute("SELECT state,message,created FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
-    saved=candidate_page(conn,uid,1)
-    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),candidates=saved['items'],candidate_total=saved['total'],windows=windows,rising_windows=rising_windows,metric=metric,directions=directions.board(materials,lower,upper),
+    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),windows=windows,rising_windows=rising_windows,metric=metric,directions=directions.board(materials,lower,upper),
                 review=dict(last) if last is not None else None)

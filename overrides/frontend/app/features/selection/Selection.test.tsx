@@ -64,23 +64,16 @@ it('在策略中展开定时任务，在分享导入中解析链接',async()=>{
 });
 
 
-it('历史采集展示北京时间，不展示已移除的策略字段',async()=>{
- cleanup();
- const options={category:'学习资料',topics:['学习资料'],keyword:'',minimum:'0',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
- const query='PPT 课件、电子手账模板';
- api.get.mockResolvedValue({options,categories:options.topics,topic_queries:{},schedules:[],jobs:[],manual_search:null,
-  active_manual:null,snapshot:{source:'archive',partial:true,sort:'want_count',captured:Date.parse('2026-03-06T16:01:03Z')/1000,query},
-  ranked:[],imports:[],listings:[]});
+it('历史采集展示商品最新观测时间',async()=>{
+ cleanup();api.post.mockReset();
+ const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ api.get.mockResolvedValue({options,schedules:[],jobs:[],history_total:1,ranked:[],imports:[],listings:[]});
+ api.post.mockResolvedValue({items:[{item_id:'100001',title:'历史图纸',price:'1',want_count:11,source:'首页采集',file_evidence:'网盘发货',at:Date.parse('2026-03-06T16:01:03Z')/1000}],page:1,pages:1,total:1});
  render(<Selection/>);
- fireEvent.click(await screen.findByRole('button',{name:'历史采集 0'}));
- const time=await screen.findByText('2026-03-07 00：01:03 秒');
- expect(time.tagName).toBe('TIME');
- expect(time.classList.contains('font-bold')).toBe(true);
- expect(screen.getByText('选品时间').nextElementSibling).toBe(time);
- expect(time.getAttribute('datetime')).toBe('2026-03-06T16:01:03.000Z');
- expect(screen.queryByText(query)).toBeNull();
- expect(screen.getByText('历史采集 · goofish-cli')).toBeTruthy();
- expect(screen.getByText('部分榜单')).toBeTruthy();
+ fireEvent.click(await screen.findByRole('button',{name:'历史采集 1'}));
+ expect(await screen.findByText('历史图纸')).toBeTruthy();
+ expect(screen.getByText('2026-03-07 00:01:03').tagName).toBe('STRONG');
+ expect(screen.getByText(/想要 11/)).toBeTruthy();
 });
 
 
@@ -91,6 +84,7 @@ it('区分上传失败、结果未知与已发布，重试使用原批次',async
  const listing={item:product.item_id,target:'123',batch:'batch_old',status:'failed',row_status:'failed',failure_kind:'publish',error_message:'上传图片名称过长'};
  const board={options,topic_queries:{},schedules:[],categories:options.topics,jobs:[],ranked:[product],imports:[],listings:[listing]};
  api.get.mockResolvedValue(board);
+ api.post.mockImplementation(async(_path,{body})=>body.action==='material_product'?{product}:{items:[{...product,at:1700000000,source:'首页采集',file_evidence:'网盘发货'}],page:1,pages:1,total:1});
  render(<Selection/>);
  fireEvent.click(await screen.findByRole('button',{name:'历史采集 1'}));
  expect(await screen.findByText('发布失败 · 上传图片名称过长')).toBeTruthy();
@@ -138,8 +132,9 @@ it('删除分享导入仅传来源 ID，取消时保留，成功后刷新计数'
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith('/api/v1/selection',
    expect.objectContaining({body:{action:'delete_import',item:product.item_id}}));
+  api.post.mockResolvedValue({items:[{...product,at:1700000000,source:'首页采集',file_evidence:'网盘发货'}],page:1,pages:1,total:1});
   fireEvent.click(screen.getByRole('button',{name:'历史采集 1'}));
-  expect(screen.getByText('查看闲鱼商品')).toBeTruthy();
+  expect(await screen.findByText('查看闲鱼商品')).toBeTruthy();
  }finally{confirm.mockRestore()}
 });
 
@@ -221,8 +216,8 @@ it('样本榜使用实际覆盖件数，并可在没有完整来源时采集',as
  api.post.mockResolvedValue({});
  render(<Selection/>);
  expect(await screen.findByText('已核验的网盘图纸')).toBeTruthy();
- expect(screen.getByText(/累计看到 23 件/).textContent).toContain('已有详情 6 件');
- expect(screen.getByText(/累计看到 23 件/).textContent).toContain('缺少想要数据 1 件');
+ expect(screen.getByText(/已收录符合价格和网盘发货条件的商品/).textContent).toContain('2 件');
+ expect(screen.getByText(/已收录符合价格和网盘发货条件的商品/).textContent).toContain('缺少想要数据 1 件');
  fireEvent.click(screen.getByRole('button',{name:'立即采集'}));
  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'sample',options}})));
 });
@@ -282,32 +277,21 @@ it('分享导入列表分页并在删除后修正末页',async()=>{
  }finally{confirm.mockRestore()}
 });
 
-it('第十一件可保存候选，替换重点并查看真实采集批次',async()=>{
+it('观察满额可管理观察，历史直接展示商品并分页',async()=>{
  cleanup();api.post.mockReset();
  const watched=Array.from({length:10},(_,i)=>String(110000+i));
  const row=(id:string)=>({item:id,title:'重点 '+id,counts:{want_count:12},available:true,samples:1,at:1700000000,change:{},rising_sellers:0});
  const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
  const item={item_id:'120000',title:'图纸样本',images:[],price:'1',seller:'卖家',url:'/',seller_url:'/',file_evidence:'网盘发货'};
- const board={options,schedules:[],jobs:[],history_total:1,ranked:[],imports:[],listings:[],
-  sample_board:{...options,total:1,checked:1,eligible:1,missing:0,items:[item]},
-  heat_history:{enabled:true,watched,candidates:[],windows:{'1':watched.map(row)},rising_windows:{'1':[]}}};
+ const board={options,schedules:[],jobs:[],history_total:11,ranked:[],imports:[],listings:[],sample_board:{...options,total:1,checked:1,eligible:1,missing:0,items:[item]},heat_history:{enabled:true,watched,windows:{'1':watched.map(row)},rising_windows:{'1':[]}}};
  api.get.mockResolvedValue(board);
- api.post.mockImplementation(async(_path,{body})=>{
-  if(body.action==='heat_watch')api.get.mockResolvedValue({...board,heat_history:{...board.heat_history,candidates:[{item:item.item_id,title:item.title}]}});
-  if(body.action==='sample_history')return {runs:[{id:1,scheduled:true,state:'done',created:1700000000,message:'本轮已完成',
-   cards:[{...item,new:true}],details:[{...item,want_count:11}]}],page:1,pages:1,total:1};
-  return {};
- });
+ api.post.mockImplementation(async(_path,{body})=>({items:[{...item,title:'历史商品 '+body.page,at:1700000000,source:'首页采集',want_count:11}],page:body.page,pages:2,total:11}));
  render(<Selection/>);
- fireEvent.click(await screen.findByRole('button',{name:'保存候选'}));
- await screen.findByRole('button',{name:'移出观察'});
- fireEvent.click(screen.getByRole('button',{name:'近期升温'}));
- expect(screen.getByText(/暂无想要净增为正/)).toBeTruthy();
- fireEvent.click(screen.getByText('候选名单（1）'));
- fireEvent.click(screen.getByRole('button',{name:'设为重点'}));
- fireEvent.change(screen.getByRole('combobox',{name:'选择换出的重点商品'}),{target:{value:watched[0]}});
- await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'heat_prioritize',item:item.item_id,replace:watched[0]}})));
- fireEvent.click(screen.getByRole('button',{name:'历史采集 1 批'}));
- const run=await screen.findByText(/首次发现 1 件/);fireEvent.click(run);
- expect(screen.getByText(/想要 11/)).toBeTruthy();
+ fireEvent.click(await screen.findByRole('button',{name:'管理观察'}));
+ expect(screen.queryByText(/候选名单/)).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'历史采集 11'}));
+ expect(await screen.findByText('历史商品 1')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+ expect(await screen.findByText('历史商品 2')).toBeTruthy();
+ expect(api.post.mock.calls.every(([,request])=>request.body.action==='sample_history')).toBe(true);
 });

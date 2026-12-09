@@ -12,8 +12,6 @@ import {batchStatusText,canRetryBatch,isBatchInProgress} from '../items/batchSta
 
 const metricLabels={want_count:'想要',collect_count:'收藏',browse_count:'浏览'} as const;
 type Metric=keyof typeof metricLabels;
-// 历史榜单的时间和排序沿用原采集记录。
-type Snapshot={partial?:boolean;source:'cloud'|'archive'; account?:string; sort:Metric; captured:number};
 type Options={minimum:string;maximum:string;sort:Metric;weekdays:number[];at:string};
 type Product={item_id:string;title:string;description:string;price:string;images:string[];seller:string;seller_url:string;url:string;status:string;category?:string;file_evidence?:string;detail_checked_at?:number;detail_reused?:boolean} & Partial<Record<Metric,number|null>>;
 type Schedule = {id:string; enabled:boolean; options:Options};
@@ -23,7 +21,7 @@ type Listing={item:string;target:string;batch:string;status?:string;row_status?:
 // 样本统计以当前用户实际见过的商品 ID 去重，缺指标单独显示。
 type SampleBoard={sort:Metric;minimum:string;maximum:string;total:number;checked:number;eligible:number;missing:number;captured?:number|null;page?:number;page_size?:number;pages?:number;items:Product[]};
 type Board={history_total?:number;sample_hold?:string|null;sample_board?:SampleBoard;sample_job?:Job|null;options:Options;schedules:Schedule[];ranking_source:{available:boolean;reason:string;items?:Product[];total?:number;eligible?:number;missing?:number;as_of?:number;source_url?:string};jobs:Job[];active_manual:Job|null;
- pause?:{until:number;reason:string}|null;heat_history?:HeatHistory;snapshot:Snapshot|null;ranked:Product[];imports:Product[];listings:Listing[]};
+ pause?:{until:number;reason:string}|null;heat_history?:HeatHistory;ranked:Product[];imports:Product[];listings:Listing[]};
 const panel='rounded-2xl border border-slate-200 bg-white p-5 shadow-sm';
 const field='mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900';
 // 同一行的下拉框和输入框使用相同的边框盒高度。
@@ -52,20 +50,6 @@ function ResultTime({label,captured,created}:{label:'选品'|'搜索'|'任务'|'
    <span className="text-slate-500">{label}{captured==null&&created!=null?'发起时间':'时间'}</span>
    {Number.isFinite(date.getTime())?<time dateTime={date.toISOString()} title="北京时间" className="whitespace-nowrap font-bold tabular-nums text-slate-900">{captureClock.format(date).replace(':','：')} 秒</time>:<span>—</span>}
  </span>;
-}
-
-// snapshot 是榜单生成时的记录；账号昵称取自当前账号列表，历史快照也能单独显示。
-function SnapshotSummary({snapshot, nickname}:{snapshot:Snapshot; nickname?:string}){
- const source = snapshot.source==='archive'?'历史采集':'云端采集';
- const account = snapshot.source==='archive'?'goofish-cli':nickname||snapshot.account;
- return <div className="mt-4 space-y-2 border-t border-slate-200 pt-3 text-sm">
-  <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5">
-   <ResultTime label="选品" captured={snapshot.captured}/>
-   <span className="text-slate-600">{source}{account&&' · '+account}</span>
-
-   {snapshot.partial&&<span className="font-medium text-amber-700">部分榜单</span>}
-  </div>
- </div>;
 }
 
 // 共用选品和定时任务的策略字段，使两处的价格和控件排列一致。
@@ -118,7 +102,6 @@ export default function Selection(){
  // 本地列表页码与服务端样本页码分别由当前列表和读取请求持有。
  const [listPage,setListPage]=useState(1);
  const samplePage=useRef(1);
- const [legacyOpen,setLegacyOpen]=useState(false);
  // 打开分享导入后将输入焦点放到粘贴框。
  const shareInput=useRef<HTMLInputElement>(null);
  const [draft,setDraft]=useState<ScheduleDraft>();
@@ -142,7 +125,6 @@ export default function Selection(){
    return ()=>{mounted.current=false};
  },[load]);
  const watchItem=(item:string,selected:boolean)=>void perform(async()=>{await post('heat_watch',{item,selected})});
- const savedItems=new Set([...(board?.heat_history?.watched??[]),...(board?.heat_history?.saved_visible??[]),...(board?.heat_history?.candidates??[]).map(row=>row.item)]);
  const activeManual=board?.active_manual;
  const working=Boolean(activeManual)||board?.jobs.some(j=>['queued','running'].includes(j.state));
  // 全站来源在当前策略下有上榜商品时才开放入口，刷新后空榜回到样本。
@@ -154,8 +136,7 @@ export default function Selection(){
  const totalPages=tab==='sample'?board?.sample_board?.pages??1:Math.max(1,Math.ceil(productCount/pageSize));
  const currentPage=tab==='sample'?board?.sample_board?.page??1:Math.min(listPage,totalPages);
  const pageProducts=tab==='sample'?shownProducts:shownProducts.slice((currentPage-1)*pageSize,currentPage*pageSize);
- const showLegacy=board?.history_total===undefined||legacyOpen;
- const listVisible=(tab!=='ranked'||showLegacy)&&['sample','global','ranked','imports'].includes(tab);
+ const listVisible=tab!=='ranked'&&['sample','global','ranked','imports'].includes(tab);
  useEffect(()=>{setListPage(1);setAnalysisOpen(false);if(tab==='imports')shareInput.current?.focus()},[tab]);
  const poll=working||board?.listings.some(entry=>entry.target===target&&isBatchInProgress(entry.status));
  useEffect(()=>{
@@ -246,7 +227,7 @@ export default function Selection(){
      ?<h2 className="flex min-h-12 items-center font-semibold text-slate-900">采集热度榜</h2>
      :<button type="button" aria-pressed={tab==='sample'} className={resultTab} onClick={()=>setTab('sample')}>采集热度榜</button>}
     {hasGlobalResults&&<button type="button" aria-pressed={tab==='global'} className={resultTab} onClick={()=>setTab('global')}>全站网盘发货热榜</button>}
-    {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={resultTab} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'已导入'} {k==='ranked'&&board.history_total!==undefined?board.history_total+' 批':board[k].length}</button>)}
+    {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={resultTab} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'已导入'} {k==='ranked'?board.history_total??board.ranked.length:board[k].length}</button>)}
     {board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={resultTab} onClick={()=>setTab('trends')}>近期升温</button>}
     {board.heat_history?.directions&&<div className="relative">
      <button type="button" className={resultTab} aria-pressed={tab==='materials'||tab==='trials'} aria-expanded={analysisOpen} aria-controls="selection-more-analysis" onClick={()=>setAnalysisOpen(!analysisOpen)}>
@@ -257,7 +238,7 @@ export default function Selection(){
       <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50" onClick={()=>{setTab('trials');setAnalysisOpen(false)}}>7 天试卖对比</button>
      </div>}
     </div>}</div>
-   {(((tab==='global'||tab==='sample')&&shownProducts.length>0)||(tab==='ranked'&&showLegacy&&shownProducts.length>0)||tab==='imports'||tab==='materials'||tab==='trials')&&<label className="mb-2 flex shrink-0 items-center gap-2 text-sm text-slate-500">{tab==='trials'?'试卖账号':'发布到'} <select className="h-10 w-36 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
+   {(((tab==='global'||tab==='sample')&&shownProducts.length>0)||tab==='ranked'||tab==='imports'||tab==='materials'||tab==='trials')&&<label className="mb-2 flex shrink-0 items-center gap-2 text-sm text-slate-500">{tab==='trials'?'试卖账号':'发布到'} <select className="h-10 w-36 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
    {tab==='imports'&&<form className="mt-4 flex flex-wrap items-center gap-2" onSubmit={event=>{
      // 回车和按钮共用同一提交条件，防止轮询期间重复创建导入任务。
      event.preventDefault();
@@ -311,7 +292,7 @@ export default function Selection(){
    </div></div>}
    {tab==='sample'&&board.sample_board&&<div className="mt-4 space-y-3 rounded-xl bg-slate-50 p-3 text-sm text-slate-600 sm:p-4">
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-    <p>累计看到 {board.sample_board.total} 件 · 已有详情 {board.sample_board.checked} 件 · 符合价格和网盘发货条件 <strong className="font-semibold text-slate-900">{board.sample_board.eligible} 件</strong>
+    <p>已收录符合价格和网盘发货条件的商品 <strong className="font-semibold text-slate-900">{board.sample_board.eligible} 件</strong>
      {board.sample_board.missing>0&&' · 缺少'+metricLabels[board.sample_board.sort]+'数据 '+board.sample_board.missing+' 件'}</p>
     <span className="text-slate-500">{board.sample_board.minimum||'0'}～{board.sample_board.maximum||'不限'} 元 · {metricLabels[board.sample_board.sort]}优先</span>
     </div>
@@ -331,19 +312,18 @@ export default function Selection(){
     <a href={board.ranking_source.source_url} target="_blank" rel="noreferrer" className="underline">数据来源</a>
    </div>}
    {tab==='global'&&board.jobs.find(j=>j.kind==='sitewide')&&<p className="mt-2 text-sm text-slate-600">最近定时选品 · {board.jobs.find(j=>j.kind==='sitewide')?.message||'等待完成'}</p>}
-   {tab==='ranked'&&board.history_total!==undefined&&<>
-    <SampleHistory refreshKey={String(board.sample_job?.id)+'/'+String(board.sample_job?.state)} read={post}/>
-    {board.snapshot&&<button className={button+' mt-4'} aria-expanded={legacyOpen} onClick={()=>setLegacyOpen(!legacyOpen)}>旧版快照（{board.ranked.length} 件）</button>}
-   </>}
-   {tab==='ranked'&&showLegacy&&board.snapshot&&<SnapshotSummary snapshot={board.snapshot}
-    nickname={accounts.find(account=>account.id===board.snapshot?.account)?.nickname}/>}
    {tab==='materials'&&board.heat_history?.directions?<MaterialBoard data={board.heat_history.directions} renderAction={item=>{
     const listing=board.listings.find(r=>r.item===item&&r.target===target),key=target+'/'+item;
     return <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||!!publishing}
      error={publishError.key===key?publishError.text:undefined} onRefresh={()=>void load().catch(e=>setError(String(e)))}
      onSubmit={()=>void post('material_product',{item}).then(r=>publish(r.product as Product,listing,'rising')).catch(e=>setError(String(e)))}/>;
-   }}/>:tab==='trials'?<TrialReport key={target} target={target} call={post}/>:tab==='ranked'&&!showLegacy?null:tab==='trends'?board.heat_history&&<HeatTrends read={post} history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
-     onPrioritize={(item,replace)=>void perform(async()=>{await post('heat_prioritize',{item,replace})})}
+   }}/>:tab==='trials'?<TrialReport key={target} target={target} call={post}/>:tab==='ranked'?<SampleHistory refreshKey={String(board.sample_job?.id)+'/'+String(board.sample_job?.state)+'/'+String(board.heat_history?.review?.created)} read={post}
+     renderAction={item=>{
+      const listing=board.listings.find(r=>r.item===item&&r.target===target),key=target+'/'+item;
+      return <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||!!publishing}
+       error={publishError.key===key?publishError.text:undefined} onRefresh={()=>void load().catch(e=>setError(String(e)))}
+       onSubmit={()=>void post('material_product',{item}).then(r=>publish(r.product as Product,listing)).catch(e=>setError(String(e)))}/>;
+     }}/>:tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
      onEnable={enabled=>void perform(async()=>{await post('heat_enable',{enabled})})}
      onReview={()=>void perform(async()=>{await post('heat_review')})}/>:!shownProducts.length?<div className="py-9 text-center text-sm text-slate-500"><Search className="mx-auto mb-2" size={21}/>{tab==='imports'?'还没有导入商品':'暂无符合条件的虚拟商品热度记录'}</div>:
    <ul className="mt-3 divide-y">{pageProducts.map((p,index)=>{
@@ -357,12 +337,13 @@ export default function Selection(){
    {board.heat_history&&p.file_evidence&&<button type="button" className={button}
      disabled={busy}
      onClick={()=>{
-       const selected=!savedItems.has(p.item_id);
+       const selected=!board.heat_history?.watched.includes(p.item_id);
+       if(selected&&board.heat_history!.watched.length>=10){setTab('trends');return;}
        if(tab==='global'&&selected)void perform(async()=>{await post('sitewide_product',{item:p.item_id});await post('heat_watch',{item:p.item_id,selected})});
        else watchItem(p.item_id,selected);
-     }}>{savedItems.has(p.item_id)?'移出观察':board.heat_history.watched.length>=10?'保存候选':'加入观察'}</button>}
+     }}>{board.heat_history.watched.includes(p.item_id)?'移出观察':board.heat_history.watched.length>=10?'管理观察':'加入观察'}</button>}
    <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||Boolean(publishing)}
-    error={publishError.key===key?publishError.text:undefined} onSubmit={()=>tab==='global'&&!listing?void post('sitewide_product',{item:p.item_id}).then(r=>publish(r.product as Product)).catch(cause=>setPublishError({key,text:String(cause)})):void publish(p,listing,tab==='ranked'&&board.options.sort==='want_count'&&board.snapshot?.sort==='want_count'?'wanted':undefined)}
+    error={publishError.key===key?publishError.text:undefined} onSubmit={()=>tab==='global'&&!listing?void post('sitewide_product',{item:p.item_id}).then(r=>publish(r.product as Product)).catch(cause=>setPublishError({key,text:String(cause)})):void publish(p,listing)}
     onRefresh={()=>void load().catch(cause=>setPublishError({key,text:String(cause)}))}/>
    {tab==='imports'&&<button type="button" className="rounded-lg px-3 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50"
     disabled={busy||Boolean(publishing)} onClick={()=>{
