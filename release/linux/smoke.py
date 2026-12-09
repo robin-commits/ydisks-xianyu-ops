@@ -12,7 +12,7 @@ import urllib.request
 base = "http://127.0.0.1:59188"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 health = json.load(client.open(base + "/health", timeout=4))
-assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.55"
+assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.56"
 page = client.open(base + "/", timeout=4).read()
 assert b"/static/assets/" in page
 payload = json.dumps({"password": secrets.token_urlsafe(24)}).encode()

@@ -29,6 +29,8 @@ const field='mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 t
 const strategyField = field + ' block box-border h-10';
 const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 disabled:opacity-50';
 const primary='rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50';
+// 结果页签以底部线条标记当前视图，与发布和采集操作区分。
+const resultTab='inline-flex min-h-12 shrink-0 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium text-slate-500 transition-colors hover:text-slate-900 aria-pressed:border-slate-900 aria-pressed:text-slate-900';
 const days=['一','二','三','四','五','六','日'];
 // 商品列表每页展示十件，样本榜由服务器仅返回当前页的完整详情。
 const pageSize=10;
@@ -69,10 +71,10 @@ function SnapshotSummary({snapshot, nickname}:{snapshot:Snapshot; nickname?:stri
 function StrategyFields({form,onChange}:{form:Options;onChange:(options:Options)=>void}){
  // 更新当前表单中的单个价格或排序字段，同一组件也用于保存排期。
  const update=<K extends keyof Options>(key:K,value:Options[K])=>onChange({...form,[key]:value});
- return <div className="grid gap-3 text-sm text-slate-600 sm:grid-cols-3">
+ return <div className="grid w-full min-w-0 grid-cols-2 gap-3 text-sm text-slate-600 sm:w-auto sm:grid-cols-[8.5rem_8.5rem_11rem]">
    <label>最低价（元）<input className={strategyField} type="number" min="0" step=".01" placeholder="不限" value={form.minimum} onChange={e=>update('minimum',e.target.value)}/></label>
    <label>最高价（元）<input className={strategyField} type="number" min="0" step=".01" placeholder="不限" value={form.maximum} onChange={e=>update('maximum',e.target.value)}/></label>
-   <label>热度排序
+   <label className="col-span-2 sm:col-span-1">热度排序
     <span className="relative block">
      <select className={strategyField + ' appearance-none pr-9'} value={form.sort} onChange={e=>update('sort',e.target.value as Metric)}>
       {Object.entries(metricLabels).map(([key,label])=><option key={key} value={key}>{label}优先</option>)}
@@ -205,14 +207,16 @@ export default function Selection(){
    }
  }
  return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
-  <header className="flex flex-wrap items-center justify-between gap-3">
-   <h1 className="flex items-center gap-2 text-2xl font-semibold text-slate-900"><Compass size={25}/>选品推荐</h1>
+  <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+   <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+    <h1 className="flex items-center gap-2 text-2xl font-semibold text-slate-900"><Compass size={25}/>选品推荐</h1>
+    <span className="text-sm text-slate-500">采集账号　<span className="font-medium text-slate-700">{accounts[0]?.nickname||'—'}</span></span>
+   </div>
    <div className="flex flex-wrap items-center gap-2">
-    <button type="button" className={primary} disabled={!board||busy||working} onClick={()=>{setTab('imports');shareInput.current?.focus()}}>分享导入</button>
-    <button type="button" className={button} disabled={!form||busy||working} onClick={()=>void perform(async()=>{
+    <button type="button" className={primary+' h-10'} disabled={!board||busy||working} onClick={()=>{setTab('imports');shareInput.current?.focus()}}>分享导入</button>
+    <button type="button" className={button+' h-10'} disabled={!form||busy||working} onClick={()=>void perform(async()=>{
      await post('sample',{options:form!});samplePage.current=1;setTab('sample');setMessage('采集任务已提交');
     })}>{working&&board?.sample_job&&['queued','running'].includes(board.sample_job.state)?'正在采集…':'立即采集'}</button>
-    <span className="text-sm text-slate-500">采集账号　{accounts[0]?.nickname||'—'}</span>
    </div>
   </header>
   {error&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
@@ -228,12 +232,12 @@ export default function Selection(){
      <ChevronDown size={14} aria-hidden="true" className={schedulesOpen?'rotate-180':''}/>
     </button>
    </div>
-   <StrategyFields form={form} onChange={setForm} />
-   <div className="mt-4 flex flex-wrap gap-2">
-    <button className={button} disabled={busy} onClick={()=>perform(async()=>{await post('save_defaults',{options:form});setMessage('默认策略已保存')})}>保存默认策略</button>
+   <div className="flex flex-wrap items-end gap-3 sm:gap-4">
+    <StrategyFields form={form} onChange={setForm} />
+    <button className={button+' h-10 shrink-0'} disabled={busy} onClick={()=>perform(async()=>{await post('save_defaults',{options:form});setMessage('默认策略已保存')})}>保存默认策略</button>
    </div>
-   {board.sample_hold&&!board.pause&&<p role="status" className="mt-2 text-sm text-amber-700">定时采集已暂停。确认账号可正常访问闲鱼后，可点击立即采集恢复。</p>}
-   {board.pause&&<p role="status" className="mt-2 text-sm text-amber-700">{board.pause.reason}，暂停至 {captureClock.format(new Date(board.pause.until*1000))}</p>}
+   {board.sample_hold&&!board.pause&&<p role="status" className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">定时采集已暂停。确认账号可正常访问闲鱼后，可点击立即采集恢复。</p>}
+   {board.pause&&<p role="status" className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{board.pause.reason}，暂停至 {captureClock.format(new Date(board.pause.until*1000))}</p>}
    <div id="selection-schedules" hidden={!schedulesOpen} className="mt-4 border-t border-slate-200 pt-4">
    <div className="flex flex-wrap items-center justify-between gap-3">
     <div className="flex items-baseline gap-2"><h2 className="font-semibold">定时任务</h2><span className="text-xs text-slate-500">北京时间</span></div>
@@ -267,13 +271,13 @@ export default function Selection(){
    </div>}
    </div>
   </section>
-  <section className={panel}><div className="flex flex-wrap items-center justify-between gap-3">
-   <div className="flex flex-wrap gap-2"><button type="button" aria-pressed={tab==='sample'} className={tab==='sample'?primary:button} onClick={()=>setTab('sample')}>采集样本热度榜</button>
-    <button type="button" aria-pressed={tab==='global'} className={tab==='global'?primary:button} onClick={()=>setTab('global')}>全站网盘发货热榜</button>
-    {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={tab===k?primary:button} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'已导入'} {board[k].length}</button>)}
-    {board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={tab==='trends'?primary:button} onClick={()=>setTab('trends')}>近期升温</button>}
+  <section className={panel}><div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-slate-200">
+   <div className="-mb-px flex flex-wrap items-center gap-x-5"><button type="button" aria-pressed={tab==='sample'} className={resultTab} onClick={()=>setTab('sample')}>采集样本热度榜</button>
+    <button type="button" aria-pressed={tab==='global'} className={resultTab} onClick={()=>setTab('global')}>全站网盘发货热榜</button>
+    {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={resultTab} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'已导入'} {board[k].length}</button>)}
+    {board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={resultTab} onClick={()=>setTab('trends')}>近期升温</button>}
     {board.heat_history?.directions&&<div className="relative">
-     <button type="button" className={(tab==='materials'||tab==='trials'?primary:button)+' inline-flex items-center gap-1.5'} aria-expanded={analysisOpen} aria-controls="selection-more-analysis" onClick={()=>setAnalysisOpen(!analysisOpen)}>
+     <button type="button" className={resultTab} aria-pressed={tab==='materials'||tab==='trials'} aria-expanded={analysisOpen} aria-controls="selection-more-analysis" onClick={()=>setAnalysisOpen(!analysisOpen)}>
       {tab==='materials'?'资料方向':tab==='trials'?'试卖对比':'更多分析'}<ChevronDown size={14} aria-hidden="true"/>
      </button>
      {analysisOpen&&<div id="selection-more-analysis" className="absolute right-0 z-10 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
@@ -281,7 +285,7 @@ export default function Selection(){
       <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50" onClick={()=>{setTab('trials');setAnalysisOpen(false)}}>7 天试卖对比</button>
      </div>}
     </div>}</div>
-   {(((tab==='global'||tab==='sample')&&shownProducts.length>0)||tab==='ranked'||tab==='imports'||tab==='materials'||tab==='trials')&&<label className="text-sm text-slate-600">{tab==='trials'?'试卖账号':'发布到'} <select className="ml-1 rounded-lg border p-2" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
+   {(((tab==='global'||tab==='sample')&&shownProducts.length>0)||tab==='ranked'||tab==='imports'||tab==='materials'||tab==='trials')&&<label className="mb-2 flex shrink-0 items-center gap-2 text-sm text-slate-500">{tab==='trials'?'试卖账号':'发布到'} <select className="h-10 w-36 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900" value={target} onChange={e=>setTarget(e.target.value)}>{accounts.map(a=><option key={a.id} value={a.id}>{a.nickname}</option>)}</select></label>}</div>
    {tab==='imports'&&<form className="mt-4 flex flex-wrap items-center gap-2" onSubmit={event=>{
      // 回车和按钮共用同一提交条件，防止轮询期间重复创建导入任务。
      event.preventDefault();
@@ -293,12 +297,21 @@ export default function Selection(){
     <button type="submit" className={button+' h-10 shrink-0'} disabled={busy||working||!text.trim()}>解析商品</button>
    </form>}
    {tab==='imports'&&board.jobs[0]?.kind==='import'&&<p role="status" className="mt-3 text-sm text-slate-600">最近导入 · {states[board.jobs[0].state]}　{board.jobs[0].message}</p>}
-   {tab==='sample'&&board.sample_board&&<div className="mt-4 space-y-2 text-sm text-slate-600">
-    <p>累计看到 {board.sample_board.total} 件 · 已有详情 {board.sample_board.checked} 件 · 符合价格和网盘发货条件 {board.sample_board.eligible} 件
-      · {board.sample_board.minimum||'0'}～{board.sample_board.maximum||'不限'} 元 · {metricLabels[board.sample_board.sort]}优先
+   {tab==='sample'&&board.sample_board&&<div className="mt-4 space-y-3 rounded-xl bg-slate-50 p-3 text-sm text-slate-600 sm:p-4">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+    <p>累计看到 {board.sample_board.total} 件 · 已有详情 {board.sample_board.checked} 件 · 符合价格和网盘发货条件 <strong className="font-semibold text-slate-900">{board.sample_board.eligible} 件</strong>
      {board.sample_board.missing>0&&' · 缺少'+metricLabels[board.sample_board.sort]+'数据 '+board.sample_board.missing+' 件'}</p>
-    {board.sample_board.captured&&<ResultTime label="首页采集" captured={board.sample_board.captured}/>}
-    {board.sample_job&&<p role="status">最近采集 · {states[board.sample_job.state]}　{board.sample_job.message}</p>}
+    <span className="text-slate-500">{board.sample_board.minimum||'0'}～{board.sample_board.maximum||'不限'} 元 · {metricLabels[board.sample_board.sort]}优先</span>
+    </div>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 border-t border-slate-200/70 pt-3">
+     {board.sample_board.captured&&<ResultTime label="首页采集" captured={board.sample_board.captured}/>}
+     {board.sample_job&&<details className="group w-full sm:w-auto sm:max-w-[55%]">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-slate-600 hover:text-slate-900 sm:justify-end [&::-webkit-details-marker]:hidden">
+       <span role="status">最近采集 · {states[board.sample_job.state]}</span><ChevronDown size={14} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-180"/>
+      </summary>
+      <p className="mt-2 break-words leading-6 text-slate-500">{board.sample_job.message}</p>
+     </details>}
+    </div>
    </div>}
    {tab==='global'&&board.ranking_source?.available&&<div className="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-slate-600">
     <ResultTime label="选品" captured={board.ranking_source.as_of}/>

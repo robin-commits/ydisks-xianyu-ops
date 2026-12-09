@@ -48,24 +48,24 @@ interface MobileNavItem {
   icon: LucideIcon;
 }
 
-/** mobilePrimaryNavItems 是移动端常驻的五个主入口；“更多”入口由抽屉状态驱动。 */
+/** mobilePrimaryNavItems 常驻六个短标签入口，优先支持选品、发货模板和规则管理。 */
 const mobilePrimaryNavItems: MobileNavItem[] = [
-  { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
+  { id: 'dashboard', label: '概览', icon: LayoutDashboard },
   { id: 'chat', label: '聊天', icon: MessageCircleMore },
-  { id: 'accounts', label: '账号', icon: Users },
-  { id: 'orders', label: '订单', icon: ShoppingBag },
+  { id: 'selection', label: '选品', icon: Compass },
+  { id: 'delivery-templates', label: '模板', icon: FileStack },
+  { id: 'rules', label: '规则', icon: Zap },
   { id: 'more', label: '更多', icon: MoreHorizontal },
 ];
 
-/** mobileMoreNavItems 是“更多”抽屉中的常规业务入口，顺序与侧边栏分组保持一致。 */
+/** mobileMoreNavItems 收纳账号、订单及其余次级页面，主导航入口只在底栏展示一次。 */
 const mobileMoreNavItems: MobileNavItem[] = [
+  { id: 'accounts', label: '账号', icon: Users },
+  { id: 'orders', label: '订单', icon: ShoppingBag },
   { id: 'library', label: '本地资源库', icon: Library },
   { id: 'cards', label: '卡密库存', icon: CreditCard },
-  { id: 'selection', icon: Compass, label: '选品推荐' },
-    { id: 'items', label: '商品列表', icon: Box },
+  { id: 'items', label: '商品列表', icon: Box },
   { id: 'sales', label: '销售统计', icon: TrendingUp },
-  { id: 'delivery-templates', label: '发货模板', icon: FileStack },
-  { id: 'rules', label: '自动化规则', icon: Zap },
   { id: 'notifications', label: '通知设置', icon: Bell },
   { id: 'api-access', label: 'API 管理', icon: KeyRound },
 ];
@@ -157,7 +157,7 @@ const MobileNav: React.FC<MobileNavProps> = ({
                   }
                   handleNavigate(item.id);
                 }}
-                className={`relative flex h-full min-h-[44px] flex-1 flex-col items-center justify-center gap-1 rounded-xl transition-colors ${active ? 'bg-brand/10 text-brand' : 'text-muted hover:bg-surface-subtle hover:text-ink'}`}
+                className={`relative flex h-full min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl transition-colors ${active ? 'bg-brand/10 text-brand' : 'text-muted hover:bg-surface-subtle hover:text-ink'}`}
               >
                 <span className="relative flex h-5 w-5 items-center justify-center">
                   <Icon className="h-5 w-5" aria-hidden="true" />
@@ -165,7 +165,7 @@ const MobileNav: React.FC<MobileNavProps> = ({
                     <span className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full bg-danger-500" role="status" aria-label="在线聊天有未读消息" />
                   )}
                 </span>
-                <span className="text-xs font-bold leading-none">{item.label}</span>
+                <span className="whitespace-nowrap text-xs font-bold leading-none">{item.label}</span>
               </button>
             );
           })}
