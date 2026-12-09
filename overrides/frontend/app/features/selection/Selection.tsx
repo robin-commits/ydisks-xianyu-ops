@@ -142,8 +142,9 @@ export default function Selection(){
  const watchItem=(item:string,selected:boolean)=>void perform(async()=>{await post('heat_watch',{item,selected})});
  const activeManual=board?.active_manual;
  const working=Boolean(activeManual)||board?.jobs.some(j=>['queued','running'].includes(j.state));
- // 优先展示能读取的真实数据，完整来源和采集样本的范围独立。
- const tab=chosenTab??(board?.ranking_source?.available?'global':'sample');
+ // 全站来源在当前策略下有上榜商品时才开放入口，刷新后空榜回到样本。
+ const hasGlobalResults=Boolean(board?.ranking_source?.available&&board.ranking_source.items?.length);
+ const tab=chosenTab&&chosenTab!=='global'?chosenTab:hasGlobalResults?'global':'sample';
  const shownProducts=tab==='sample'?board?.sample_board?.items??[]:tab==='global'?board?.ranking_source?.items??[]:tab==='imports'?board?.imports??[]:board?.ranked??[];
  // 样本沿用服务器的全局排名，其余已加载列表按当前页切片。
  const productCount=tab==='sample'&&board?.sample_board?board.sample_board.eligible-board.sample_board.missing:shownProducts.length;
@@ -272,8 +273,11 @@ export default function Selection(){
    </div>
   </section>
   <section className={panel}><div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-slate-200">
-   <div className="-mb-px flex flex-wrap items-center gap-x-5"><button type="button" aria-pressed={tab==='sample'} className={resultTab} onClick={()=>setTab('sample')}>采集样本热度榜</button>
-    <button type="button" aria-pressed={tab==='global'} className={resultTab} onClick={()=>setTab('global')}>全站网盘发货热榜</button>
+   <div className="-mb-px flex flex-wrap items-center gap-x-5">
+    {tab==='sample'&&!hasGlobalResults
+     ?<h2 className="flex min-h-12 items-center font-semibold text-slate-900">采集样本热度榜</h2>
+     :<button type="button" aria-pressed={tab==='sample'} className={resultTab} onClick={()=>setTab('sample')}>采集样本热度榜</button>}
+    {hasGlobalResults&&<button type="button" aria-pressed={tab==='global'} className={resultTab} onClick={()=>setTab('global')}>全站网盘发货热榜</button>}
     {(['ranked','imports'] as const).map(k=><button key={k} aria-pressed={tab===k} className={resultTab} onClick={()=>setTab(k)}>{k==='ranked'?'历史采集':'已导入'} {board[k].length}</button>)}
     {board.heat_history&&<button type="button" aria-pressed={tab==='trends'} className={resultTab} onClick={()=>setTab('trends')}>近期升温</button>}
     {board.heat_history?.directions&&<div className="relative">
@@ -326,7 +330,7 @@ export default function Selection(){
     return <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||!!publishing}
      error={publishError.key===key?publishError.text:undefined} onRefresh={()=>void load().catch(e=>setError(String(e)))}
      onSubmit={()=>void post('material_product',{item}).then(r=>publish(r.product as Product,listing,'rising')).catch(e=>setError(String(e)))}/>;
-   }}/>:tab==='trials'?<TrialReport key={target} target={target} call={post}/>:tab==='global'&&!shownProducts.length?<p role="status" className="py-9 text-center text-sm text-slate-600">{board.ranking_source?.reason||'尚未接入可验证的闲鱼全站网盘发货商品榜'}</p>:tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
+   }}/>:tab==='trials'?<TrialReport key={target} target={target} call={post}/>:tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} busy={busy||!!activeManual} onWatch={watchItem}
      onEnable={enabled=>void perform(async()=>{await post('heat_enable',{enabled})})}
      onReview={()=>void perform(async()=>{await post('heat_review')})}/>:!shownProducts.length?<div className="py-9 text-center text-sm text-slate-500"><Search className="mx-auto mb-2" size={21}/>{tab==='imports'?'还没有导入商品':'暂无符合条件的虚拟商品热度记录'}</div>:
    <ul className="mt-3 divide-y">{pageProducts.map((p,index)=>{

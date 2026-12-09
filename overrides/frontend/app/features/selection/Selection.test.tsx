@@ -14,15 +14,18 @@ vi.mock('../accounts/accountOrder',()=>({getAccountOrder:async()=>[],sortAccount
 vi.mock('../items/api',()=>({getItemPublishBatch:vi.fn(),previewItemPublishBatch:vi.fn(),startItemPublishBatch:vi.fn(),retryFailedItemPublishBatch:vi.fn()}));
 
 // 服务没有全站来源时显示状态；旧商品和搜索结果不能出现在默认榜。
-it('全站网盘榜等待真实来源，策略和排期均无探索方向或搜索词',async()=>{
+it('未配置全站来源时直接展示样本榜，策略和排期均无探索方向或搜索词',async()=>{
  cleanup();
  const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
  const reason='尚未接入可验证的闲鱼全站网盘发货商品榜';
  api.get.mockResolvedValue({options,ranking_source:{available:false,reason},schedules:[],active_manual:null,jobs:[],snapshot:null,ranked:[],imports:[],listings:[]});
  render(<Selection/>);
- expect((await screen.findByRole('button',{name:'采集样本热度榜'})).getAttribute('aria-pressed')).toBe('true');
- fireEvent.click(screen.getByRole('button',{name:'全站网盘发货热榜'}));
- expect(await screen.findByText(reason)).toBeTruthy();
+ expect(await screen.findByRole('heading',{name:'采集样本热度榜'})).toBeTruthy();
+ expect(screen.queryByRole('button',{name:'全站网盘发货热榜'})).toBeNull();
+ expect(screen.queryByRole('button',{name:'采集样本热度榜'})).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'已导入 0'}));
+ fireEvent.click(screen.getByRole('button',{name:'采集样本热度榜'}));
+ expect(screen.getByRole('heading',{name:'采集样本热度榜'})).toBeTruthy();
  expect((screen.getByLabelText('最低价（元）') as HTMLInputElement).value).toBe('0.5');
  fireEvent.click(screen.getByRole('button',{name:'定时任务'}));
  fireEvent.click(screen.getByRole('button',{name:'添加定时任务'}));
@@ -192,11 +195,19 @@ it('全量快照到达后展示真实排名，缺指标时收起商品列表',as
  expect(await screen.findByLabelText('第 1 名')).toBeTruthy();
  expect(screen.getByText('样例网盘图纸')).toBeTruthy();
  expect(screen.getByRole('link',{name:'数据来源'}).getAttribute('href')).toBe(source.source_url);
- cleanup();
- api.get.mockResolvedValue({...data,ranking_source:{...source,items:[],missing:1,reason:'缺少排序指标'}});
- render(<Selection/>);
- expect(await screen.findByText('缺少排序指标')).toBeTruthy();
- expect(screen.queryByLabelText('第 1 名')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'采集样本热度榜'}));
+ fireEvent.click(screen.getByRole('button',{name:'全站网盘发货热榜'}));
+ expect(screen.getByText('样例网盘图纸')).toBeTruthy();
+ // 当前全站视图因策略刷新变为空榜时，同一次渲染回到已有样本。
+ const sampleItem={...item,title:'已有采集样本'};
+ api.get.mockResolvedValue({...data,ranking_source:{...source,items:[],missing:1,reason:'缺少排序指标'},
+  sample_board:{...options,total:1,checked:1,eligible:1,missing:0,items:[sampleItem]}});
+ api.post.mockResolvedValue({});
+ fireEvent.click(screen.getByRole('button',{name:'保存默认策略'}));
+ expect(await screen.findByRole('heading',{name:'采集样本热度榜'})).toBeTruthy();
+ expect(screen.getByText('已有采集样本')).toBeTruthy();
+ expect(screen.queryByRole('button',{name:'全站网盘发货热榜'})).toBeNull();
+ expect(screen.queryByText('样例网盘图纸')).toBeNull();
 });
 
 // 验证没有全站快照时按真实样本展示，手动采集携带当前策略。

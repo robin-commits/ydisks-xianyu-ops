@@ -78,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create v1.1.0-ops.56 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Ydisks · 手机常用导航与选品布局优化' \
-            --notes '手机底栏提供概览、聊天、选品、模板、规则和更多，账号和订单移入更多抽屉。选品页面压缩策略布局，采用下划线页签，保留标题旁的分享导入入口。采集时间加粗，最近采集详情可展开查看。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
+          gh release create v1.1.0-ops.57 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Ydisks · 按实际结果展示选品榜单' \
+            --notes '选品推荐直接展示采集样本，仅在当前策略有全站上榜商品时显示全站榜入口。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
             ydisks-linux-amd64.tar.gz SHA256SUMS
