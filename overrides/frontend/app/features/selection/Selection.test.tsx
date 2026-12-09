@@ -175,3 +175,22 @@ it('从升温方向展开商品和空试卖对比',async()=>{
  expect(await screen.findByText(/当前账号和价格下暂无试卖商品/)).toBeTruthy();
  expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'trial_report'}}));
 });
+
+// 验证有来源时打开页面直接展示排名、来源和采集时间。
+it('全量快照到达后展示真实排名，缺指标时收起商品列表',async()=>{
+ cleanup();
+ const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ const item={item_id:'100001',title:'样例网盘图纸',price:'2',url:'/',images:[],seller:'样例卖家',seller_url:'/',want_count:20};
+ const source={available:true,source_url:'https://example.org/catalog',total:200,as_of:1700000000,eligible:1,missing:0,items:[item],reason:''};
+ const data={options,ranking_source:source,schedules:[],active_manual:null,jobs:[],snapshot:null,ranked:[],imports:[],listings:[]};
+ api.get.mockResolvedValue(data);
+ render(<Selection/>);
+ expect(await screen.findByLabelText('第 1 名')).toBeTruthy();
+ expect(screen.getByText('样例网盘图纸')).toBeTruthy();
+ expect(screen.getByRole('link',{name:'数据来源'}).getAttribute('href')).toBe(source.source_url);
+ cleanup();
+ api.get.mockResolvedValue({...data,ranking_source:{...source,items:[],missing:1,reason:'缺少排序指标'}});
+ render(<Selection/>);
+ expect(await screen.findByText('缺少排序指标')).toBeTruthy();
+ expect(screen.queryByLabelText('第 1 名')).toBeNull();
+});

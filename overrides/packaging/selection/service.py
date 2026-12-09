@@ -11,6 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from zoneinfo import ZoneInfo
 from contextlib import closing, contextmanager
+import sitewide
 import heat_history
 import trials
 from market import (DEFAULT, ITEM, BatchTimeout, PlatformStop, STOP_REASONS, product, read_platform, resolve, strategy,
@@ -21,7 +22,7 @@ PUBLISH_DATABASE='file:state/data/xianyu_data.db?mode=ro'
 SOCKET='/run/ydisks-selection/service.sock'
 WAKE=threading.Event()
 SHANGHAI=ZoneInfo('Asia/Shanghai')
-RANKING_UNAVAILABLE='尚未接入可验证的闲鱼全站网盘发货商品榜'
+RANKING_UNAVAILABLE=sitewide.NO_SOURCE
 
 @contextmanager
 def db():
@@ -188,7 +189,7 @@ def state(conn,uid):
     metadata = json.loads(snapshot['metadata']) if snapshot else None
     if metadata:
         metadata = {k: metadata[k] for k in ('source','captured','sort','account','partial') if k in metadata}
-    return dict(options=options,schedules=schedules,ranking_source={'available':False,'reason':RANKING_UNAVAILABLE},
+    return dict(options=options,schedules=schedules,ranking_source=sitewide.view(options),
                 pause=pause_info(conn,uid),active_manual=dict(active_manual) if active_manual else None,
                 jobs=[visible_job(j) for j in jobs if j['kind'] not in ('search','verify')],
                 ranked=[dict(item,file_evidence=evidence) for item in rank(json.loads(snapshot['items']) if snapshot else [], options)
@@ -208,6 +209,16 @@ def enqueue(conn,uid,kind,args,slot=None):
 
 def action(conn,uid,data):
     act=data.get('action')
+    if act=='sitewide_product':
+        # 只登记当前用户可见、符合其保存策略的真实榜单商品，供现有发布和观察流程使用。
+        pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
+        board=sitewide.view(json.loads(pref[0]) if pref else {})
+        item=next((p for p in board['items'] if p['item_id']==data.get('item')),None)
+        if item is None:
+            raise ValueError('当前榜单已更新，请刷新重新选择')
+        upsert(conn,uid,item,False)
+        heat_history.observe(conn,uid,item,board['as_of'],'detail')
+        return {'product':item}
     if act=='trial_report':
         return {'rows':trials.report(conn,uid,PUBLISH_DATABASE,int(time.time()))}
     if act=='trial_cost':
@@ -371,6 +382,15 @@ def review_heat(uid, scheduled):
 def run_job(job):
     uid=job['uid']
     opts=json.loads(job['args'])
+    if job['kind']=='sitewide':
+        board=sitewide.view(opts)
+        if not board['available'] or board['missing']:
+            return board['reason'],'blocked'
+        with db() as conn:
+            for item in board['items']:
+                upsert(conn,uid,item,False)
+                heat_history.observe(conn,uid,item,board['as_of'],'detail')
+        return f"价格范围内 {board['eligible']} 件，已记录前 {len(board['items'])} 件",'done'
     if job['kind']=='review_heat':
         return review_heat(uid,bool(job['slot']))
     if job['kind']=='import':
@@ -396,6 +416,12 @@ def schedule(conn,now):
         conn.execute('BEGIN IMMEDIATE')
     for uid,slot in heat_history.due(conn,now):
         enqueue(conn,uid,'review_heat',{},slot)
+    if sitewide.CATALOG.is_file():
+        for uid, task, raw in conn.execute('SELECT uid,id,options FROM schedules WHERE enabled=1'):
+            opts=strategy(json.loads(raw))
+            if now.weekday() in opts['weekdays'] and now.strftime('%H:%M')==opts['at']:
+                slot='sitewide '+task+' '+now.strftime('%Y-%m-%d %H:%M')
+                enqueue(conn,uid,'sitewide',opts,slot)
 
 
 def scheduler():
