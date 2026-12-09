@@ -5,6 +5,7 @@ import re
 from market import HEAT_METRICS, cloud_delivery_evidence, direct_id, file_evidence, within_price
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS sample_runs(job INTEGER PRIMARY KEY, cards TEXT NOT NULL, details TEXT);
 CREATE TABLE IF NOT EXISTS sample_holds(uid INTEGER PRIMARY KEY,reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sample_preferences(uid INTEGER PRIMARY KEY,options TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS recommendation_cards(
@@ -72,6 +73,11 @@ def options(conn,uid,defaults):
     return json.loads(row[0]) if row else defaults
 
 
+def eligible_evidence(item, opts):
+    if item.get('status') in ('在线','在售') and item.get('price_kind')=='fixed' and within_price(item,opts):
+        return cloud_delivery_evidence(item)
+
+
 def board(conn,uid,opts,page=1):
     if type(page) is not int or page<1:
         raise ValueError('页码必须是大于零的整数')
@@ -87,9 +93,9 @@ def board(conn,uid,opts,page=1):
                 LEFT JOIN heat_entities e ON e.uid=p.uid AND e.item=p.item WHERE p.uid=?""",(uid,)):
             item=json.loads(row['body'])
             checked+=1
-            if not row['available'] or item.get('status') not in ('在线','在售') or item.get('price_kind')!='fixed' or not within_price(item,opts):
+            if not row['available']:
                 continue
-            evidence=cloud_delivery_evidence(item)
+            evidence=eligible_evidence(item,opts)
             if not evidence:
                 continue
             eligible+=1
@@ -108,3 +114,35 @@ def board(conn,uid,opts,page=1):
         items.append(dict(json.loads(row[0]),file_evidence=evidence))
     seen=conn.execute('SELECT max(seen) FROM recommendation_cards WHERE uid=? AND home=1',(uid,)).fetchone()[0]
     return dict(sort=opts['sort'],minimum=opts['minimum'],maximum=opts['maximum'],total=total,checked=checked,eligible=eligible,missing=missing,captured=seen,page=page,page_size=PAGE_SIZE,pages=pages,items=items)
+
+def record_home(conn, uid, job_id, cards):
+    # 使用采集前的记录判断首次发现；已导入或曾被观察的商品也算已知。
+    ids=json.dumps([c['item_id'] for c in cards])
+    known={row[0] for row in conn.execute("""WITH batch(id) AS (SELECT value FROM json_each(?))
+        SELECT item FROM recommendation_cards JOIN batch ON item=id WHERE uid=?
+        UNION SELECT item FROM products JOIN batch ON item=id WHERE uid=?
+        UNION SELECT item FROM heat_entities JOIN batch ON item=id WHERE uid=?""",(ids,uid,uid,uid))}
+    rows=[dict(item_id=c['item_id'],title=c['title'],price=c.get('price'),new=c['item_id'] not in known) for c in cards]
+    conn.execute('INSERT INTO sample_runs(job,cards) VALUES(?,?)',(job_id,json.dumps(rows,ensure_ascii=False)))
+
+
+def record_details(conn, job_id, details):
+    fields=('item_id','title','price','detail_checked_at',*HEAT_METRICS)
+    rows=[{k:item.get(k) for k in fields} for item in details]
+    conn.execute('UPDATE sample_runs SET details=? WHERE job=?',(json.dumps(rows,ensure_ascii=False),job_id))
+
+
+def history(conn, uid, page):
+    if type(page) is not int or page<1:
+        raise ValueError('请选择有效的历史记录页码')
+    total=conn.execute("SELECT count(*) FROM jobs WHERE uid=? AND kind='sample'",(uid,)).fetchone()[0]
+    pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
+    page=min(page,pages)
+    runs=[]
+    for row in conn.execute("""SELECT j.id,j.created,j.state,j.message,j.slot,r.cards,r.details FROM jobs j
+        LEFT JOIN sample_runs r ON r.job=j.id WHERE j.uid=? AND j.kind='sample'
+        ORDER BY j.id DESC LIMIT ? OFFSET ?""",(uid,PAGE_SIZE,(page-1)*PAGE_SIZE)):
+        runs.append(dict(id=row['id'],created=row['created'],state=row['state'],message=row['message'],
+                         scheduled=bool(row['slot']),cards=json.loads(row['cards']) if row['cards'] else None,
+                         details=json.loads(row['details']) if row['details'] else None))
+    return dict(runs=runs,total=total,page=page,pages=pages)

@@ -50,6 +50,49 @@ class SampleTests(unittest.TestCase):
             self.assertEqual(service.state(conn,1)['sample_board']['items'][0]['item_id'],'100003')
             self.assertEqual(service.state(conn,1)['options']['sort'],'want_count')
 
+    def test_history_snapshots_and_review_share_item_without_fabricating_a_second_read(self):
+        import heat_history as hist
+        from datetime import datetime
+        first=1700000000
+        product=item('100001',want_count=20)
+        card={k:product[k] for k in ('item_id','title','price')}
+        for i in range(2):
+            with service.db() as conn:
+                service.enqueue(conn,1,'sample',market.DEFAULT,'test '+str(i))
+                job=conn.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 1').fetchone()
+            responses=[('fixture',dict(rows=[card],stopped=None))]
+            if not i:
+                responses.append(('fixture',dict(rows=[product],stopped=None)))
+            with patch.object(service.time,'time',return_value=first+i*hist.DAY),patch.object(service,'read_platform',side_effect=responses):
+                service.run_job(job)
+        with service.db() as conn:
+            runs=sample.history(conn,1,1)['runs']
+            self.assertEqual([r['cards'][0]['new'] for r in runs],[False,True])
+            self.assertEqual(runs[0]['details'],[])
+            self.assertEqual(runs[1]['details'][0]['want_count'],20)
+            self.assertEqual(sample.history(conn,2,1)['total'],0)
+            hist.watch(conn,1,'100001',True)
+        with patch.object(service.time,'time',return_value=first+hist.DAY),patch.object(service,'read_batch',return_value=('fixture',[dict(product,want_count=28)],None)):
+            self.assertEqual(service.review_heat(1,False)[1],'done')
+        with service.db() as conn:
+            outside=item('100002',price='99')
+            service.upsert(conn,1,outside,True)
+            hist.observe(conn,1,outside,first,'detail')
+            hist.observe(conn,1,dict(outside,want_count=200),first+hist.DAY,'detail')
+            with patch.object(service.time,'time',return_value=first+hist.DAY):
+                board=service.state(conn,1)
+            self.assertEqual(board['history_total'],2)
+            self.assertEqual(board['sample_board']['items'][0]['want_count'],28)
+            rising=board['heat_history']['rising_windows']['1']
+            self.assertEqual([(r['item'],r['change']['want_count']['delta']) for r in rising],[('100001',8)])
+            self.assertEqual(sample.history(conn,1,1)['runs'][1]['details'][0]['want_count'],20)
+            service.action(conn,1,dict(action='create_schedule',id='60000000-0000-4000-8000-000000000058',scope='sample',
+                                       options=dict(market.DEFAULT,at='10:30',weekdays=list(range(7)))))
+            with tempfile.NamedTemporaryFile() as catalog,patch.object(service.sitewide,'CATALOG',Path(catalog.name)):
+                service.schedule(conn,datetime(2026,12,10,10,30,tzinfo=service.SHANGHAI))
+                service.schedule(conn,datetime(2026,12,10,10,30,tzinfo=service.SHANGHAI))
+            self.assertEqual(conn.execute("SELECT count(*) FROM jobs WHERE slot LIKE '%10:30' AND kind='sample'").fetchone()[0],1)
+
     def test_stops_without_further_platform_requests(self):
         with patch.object(service,'read_platform',side_effect=market.PlatformStop('VERIFY_REQUIRED')) as read:
             self.assertEqual(service.collect_sample(1,market.DEFAULT)[1],'blocked')

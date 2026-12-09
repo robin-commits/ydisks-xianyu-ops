@@ -20,14 +20,14 @@ it('未配置全站来源时直接展示样本榜，策略和排期均无探索�
  const reason='尚未接入可验证的闲鱼全站网盘发货商品榜';
  api.get.mockResolvedValue({options,ranking_source:{available:false,reason},schedules:[],active_manual:null,jobs:[],snapshot:null,ranked:[],imports:[],listings:[]});
  render(<Selection/>);
- expect(await screen.findByRole('heading',{name:'采集样本热度榜'})).toBeTruthy();
+ expect(await screen.findByRole('heading',{name:'采集热度榜'})).toBeTruthy();
  expect(screen.queryByRole('button',{name:'全站网盘发货热榜'})).toBeNull();
- expect(screen.queryByRole('button',{name:'采集样本热度榜'})).toBeNull();
+ expect(screen.queryByRole('button',{name:'采集热度榜'})).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'已导入 0'}));
- fireEvent.click(screen.getByRole('button',{name:'采集样本热度榜'}));
- expect(screen.getByRole('heading',{name:'采集样本热度榜'})).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'采集热度榜'}));
+ expect(screen.getByRole('heading',{name:'采集热度榜'})).toBeTruthy();
  expect((screen.getByLabelText('最低价（元）') as HTMLInputElement).value).toBe('0.5');
- fireEvent.click(screen.getByRole('button',{name:'定时任务'}));
+ fireEvent.click(screen.getByRole('button',{name:'定时采集'}));
  fireEvent.click(screen.getByRole('button',{name:'添加定时任务'}));
  expect(screen.getAllByLabelText('热度排序')).toHaveLength(2);
  expect(screen.queryByLabelText('闲鱼搜索词')).toBeNull();
@@ -42,7 +42,7 @@ it('在策略中展开定时任务，在分享导入中解析链接',async()=>{
   active_manual:null,snapshot:null,ranked:[],imports:[],listings:[]});
  api.post.mockResolvedValue({});
  render(<Selection/>);
- const schedule=await screen.findByRole('button',{name:'定时任务'});
+ const schedule=await screen.findByRole('button',{name:'定时采集'});
  expect(schedule.getAttribute('aria-expanded')).toBe('false');
  expect(screen.queryByRole('button',{name:'添加定时任务'})).toBeNull();
  expect(screen.queryByRole('button',{name:'解析商品'})).toBeNull();
@@ -58,7 +58,8 @@ it('在策略中展开定时任务，在分享导入中解析链接',async()=>{
  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'import',text}})));
  fireEvent.click(screen.getByRole('button',{name:'历史采集 0'}));
  expect(screen.queryByRole('button',{name:'解析商品'})).toBeNull();
- fireEvent.click(schedule);
+ fireEvent.click(screen.getByRole('button',{name:'采集热度榜'}));
+ fireEvent.click(screen.getByRole('button',{name:'定时采集'}));
  expect(screen.getByRole('group',{name:'定时任务设置'})).toBeTruthy();
 });
 
@@ -195,7 +196,7 @@ it('全量快照到达后展示真实排名，缺指标时收起商品列表',as
  expect(await screen.findByLabelText('第 1 名')).toBeTruthy();
  expect(screen.getByText('样例网盘图纸')).toBeTruthy();
  expect(screen.getByRole('link',{name:'数据来源'}).getAttribute('href')).toBe(source.source_url);
- fireEvent.click(screen.getByRole('button',{name:'采集样本热度榜'}));
+ fireEvent.click(screen.getByRole('button',{name:'采集热度榜'}));
  fireEvent.click(screen.getByRole('button',{name:'全站网盘发货热榜'}));
  expect(screen.getByText('样例网盘图纸')).toBeTruthy();
  // 当前全站视图因策略刷新变为空榜时，同一次渲染回到已有样本。
@@ -204,7 +205,7 @@ it('全量快照到达后展示真实排名，缺指标时收起商品列表',as
   sample_board:{...options,total:1,checked:1,eligible:1,missing:0,items:[sampleItem]}});
  api.post.mockResolvedValue({});
  fireEvent.click(screen.getByRole('button',{name:'保存默认策略'}));
- expect(await screen.findByRole('heading',{name:'采集样本热度榜'})).toBeTruthy();
+ expect(await screen.findByRole('heading',{name:'采集热度榜'})).toBeTruthy();
  expect(screen.getByText('已有采集样本')).toBeTruthy();
  expect(screen.queryByRole('button',{name:'全站网盘发货热榜'})).toBeNull();
  expect(screen.queryByText('样例网盘图纸')).toBeNull();
@@ -279,4 +280,34 @@ it('分享导入列表分页并在删除后修正末页',async()=>{
   await screen.findByText('第 1 / 1 页');
   expect(screen.getAllByRole('button',{name:'删除'})).toHaveLength(10);
  }finally{confirm.mockRestore()}
+});
+
+it('第十一件可保存候选，替换重点并查看真实采集批次',async()=>{
+ cleanup();api.post.mockReset();
+ const watched=Array.from({length:10},(_,i)=>String(110000+i));
+ const row=(id:string)=>({item:id,title:'重点 '+id,counts:{want_count:12},available:true,samples:1,at:1700000000,change:{},rising_sellers:0});
+ const options={minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'};
+ const item={item_id:'120000',title:'图纸样本',images:[],price:'1',seller:'卖家',url:'/',seller_url:'/',file_evidence:'网盘发货'};
+ const board={options,schedules:[],jobs:[],history_total:1,ranked:[],imports:[],listings:[],
+  sample_board:{...options,total:1,checked:1,eligible:1,missing:0,items:[item]},
+  heat_history:{enabled:true,watched,candidates:[],windows:{'1':watched.map(row)},rising_windows:{'1':[]}}};
+ api.get.mockResolvedValue(board);
+ api.post.mockImplementation(async(_path,{body})=>{
+  if(body.action==='heat_watch')api.get.mockResolvedValue({...board,heat_history:{...board.heat_history,candidates:[{item:item.item_id,title:item.title}]}});
+  if(body.action==='sample_history')return {runs:[{id:1,scheduled:true,state:'done',created:1700000000,message:'本轮已完成',
+   cards:[{...item,new:true}],details:[{...item,want_count:11}]}],page:1,pages:1,total:1};
+  return {};
+ });
+ render(<Selection/>);
+ fireEvent.click(await screen.findByRole('button',{name:'保存候选'}));
+ await screen.findByRole('button',{name:'移出观察'});
+ fireEvent.click(screen.getByRole('button',{name:'近期升温'}));
+ expect(screen.getByText(/暂无想要净增为正/)).toBeTruthy();
+ fireEvent.click(screen.getByText('候选名单（1）'));
+ fireEvent.click(screen.getByRole('button',{name:'设为重点'}));
+ fireEvent.change(screen.getByRole('combobox',{name:'选择换出的重点商品'}),{target:{value:watched[0]}});
+ await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'heat_prioritize',item:item.item_id,replace:watched[0]}})));
+ fireEvent.click(screen.getByRole('button',{name:'历史采集 1 批'}));
+ const run=await screen.findByText(/首次发现 1 件/);fireEvent.click(run);
+ expect(screen.getByText(/想要 11/)).toBeTruthy();
 });

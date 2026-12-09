@@ -12,7 +12,7 @@ import urllib.request
 base = "http://127.0.0.1:59188"
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 health = json.load(client.open(base + "/health", timeout=4))
-assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.57"
+assert health["database"] == "ok" and health["version"] == "1.1.0+item-copy.58"
 page = client.open(base + "/", timeout=4).read()
 assert b"/static/assets/" in page
 payload = json.dumps({"password": secrets.token_urlsafe(24)}).encode()
@@ -20,6 +20,8 @@ request = urllib.request.Request(base + "/api/v1/session/initialize", data=paylo
                                  headers={"Content-Type": "application/json"})
 assert json.load(client.open(request, timeout=8))["success"]
 selection = json.load(client.open(base + "/api/v1/selection", timeout=8))
+assert selection["history_total"] == 0 and selection["heat_history"]["candidates"] == []
+assert selection["heat_history"]["rising_windows"]["1"] == []
 assert selection["heat_history"]["directions"]["ranked"] == []
 assert selection["options"]["minimum"] == "0.5" and selection["options"]["maximum"] == "5"
 assert selection["sample_board"]["total"]==0 and selection["sample_board"]["items"]==[]

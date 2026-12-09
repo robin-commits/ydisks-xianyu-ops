@@ -122,6 +122,8 @@ def change_schedule(conn, uid, data):
         if not options['weekdays']:
             raise ValueError('请至少选择一天')
         options['weekdays'] = sorted(set(options['weekdays']))
+        if data.get('scope')=='sample':
+            options['scope']='sample'
         encoded = json.dumps(options)
         if action_name == 'create_schedule':
             if task_id == 'legacy':
@@ -194,7 +196,9 @@ def state(conn,uid,page=1):
     metadata = json.loads(snapshot['metadata']) if snapshot else None
     if metadata:
         metadata = {k: metadata[k] for k in ('source','captured','sort','account','partial') if k in metadata}
-    return dict(options=options,schedules=schedules,ranking_source=sitewide.view(options),sample_board=sample_board.board(conn,uid,sample_board.options(conn,uid,options),page),
+    sample_opts=sample_board.options(conn,uid,options)
+    history_total=conn.execute("SELECT count(*) FROM jobs WHERE uid=? AND kind='sample'",(uid,)).fetchone()[0]
+    result=dict(history_total=history_total,options=options,schedules=schedules,ranking_source=sitewide.view(options),sample_board=sample_board.board(conn,uid,sample_opts,page),
                 sample_hold=next((r[0] for r in conn.execute('SELECT reason FROM sample_holds WHERE uid=?',(uid,))),None),
                 sample_job=visible_job(conn.execute("SELECT id,kind,state,created,message FROM jobs WHERE uid=? AND kind='sample' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()),
                 pause=pause_info(conn,uid),active_manual=dict(active_manual) if active_manual else None,
@@ -203,7 +207,16 @@ def state(conn,uid,page=1):
                         if (evidence := cloud_delivery_evidence(item))],
                 snapshot=metadata,
                 imports=[json.loads(r['body']) for r in conn.execute('SELECT body FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
-                listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),options['minimum'],options['maximum']))
+                listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),sample_opts['minimum'],sample_opts['maximum'],sample_opts['sort']))
+    # 只为本次响应中可见的商品查询候选标记，候选名单独立分页。
+    heat=result['heat_history']
+    ids={p['item_id'] for rows in (result['sample_board']['items'],result['ranking_source'].get('items',[]),
+                                    result['imports'],result['ranked']) for p in rows}
+    ids.update(r['item'] for rows in heat['rising_windows'].values() for r in rows)
+    heat['saved_visible']=[row[0] for row in conn.execute("""SELECT item FROM heat_candidates
+        WHERE uid=? AND item IN (SELECT value FROM json_each(?))""",(uid,json.dumps(sorted(ids))))]
+    return result
+
 
 def enqueue(conn,uid,kind,args,slot=None):
     try:
@@ -216,6 +229,10 @@ def enqueue(conn,uid,kind,args,slot=None):
 
 def action(conn,uid,data):
     act=data.get('action')
+    if act=='candidate_page':
+        return heat_history.candidate_page(conn,uid,data.get('page',1))
+    if act=='sample_history':
+        return sample_board.history(conn,uid,data.get('page',1))
     if act=='sample_page':
         # 翻页只读取本机已保存的样本，返回同一用户的策略和任务状态。
         return state(conn,uid,data.get('page',1))
@@ -246,11 +263,13 @@ def action(conn,uid,data):
         if not product_row:
             raise ValueError('请先从分享导入核验该商品')
         return {'product':json.loads(product_row[0])}
-    if act in ('heat_watch','heat_enable','heat_review'):
+    if act in ('heat_watch','heat_enable','heat_review','heat_prioritize'):
         if not conn.in_transaction:
             conn.execute('BEGIN IMMEDIATE')
         if act=='heat_watch':
             heat_history.watch(conn,uid,data.get('item'),data.get('selected'))
+        elif act=='heat_prioritize':
+            heat_history.prioritize(conn,uid,data.get('item'),data.get('replace'))
         elif act=='heat_enable':
             heat_history.set_enabled(conn,uid,data.get('enabled'),int(time.time()))
         elif heat_history.watched(conn,uid):
@@ -294,6 +313,7 @@ def action(conn,uid,data):
             else:
                 pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
                 opts=strategy(json.loads(pref[0]) if pref else {})
+                opts=sample_board.options(conn,uid,opts)
                 groups=heat_history.state(conn,uid,int(time.time()),opts['minimum'],opts['maximum'])['directions']['ranked']
                 valid=any(r['item']==item and r['delta']>0 for g in groups for r in g['items'])
             if not valid:
@@ -399,7 +419,7 @@ def review_heat(uid, scheduled):
     return message,status
 
 
-def collect_sample(uid,opts):
+def collect_sample(uid,opts,job_id=None):
     # 每轮一页推荐、至多三个缺少详情的 ID，串行读取；平台中断后不追加读取。
     account,cards,stop=read_batch(uid,mode='recommendations',expected_account=None)
     if stop:
@@ -408,6 +428,8 @@ def collect_sample(uid,opts):
         return stop,'blocked'
     now=int(time.time())
     with db() as conn:
+        if job_id is not None:
+            sample_board.record_home(conn,uid,job_id,cards)
         sample_board.remember(conn,uid,cards,now)
         ids=sample_board.next_details(conn,uid,opts,now)
     details=[]
@@ -423,10 +445,14 @@ def collect_sample(uid,opts):
                 upsert(conn,uid,item,False)
                 cache_detail(conn,uid,account,item)
                 heat_history.observe(conn,uid,item,captured,'detail')
+            if job_id is not None:
+                sample_board.record_details(conn,job_id,details)
             attempted=[item['item_id'] for item in details] if stop else ids
             conn.executemany('UPDATE recommendation_cards SET attempted=? WHERE uid=? AND item=?',
                              ((captured,uid,item) for item in attempted))
     with db() as conn:
+        if job_id is not None and not ids:
+            sample_board.record_details(conn,job_id,[])
         if stop:
             conn.execute('INSERT OR REPLACE INTO sample_holds VALUES(?,?)',(uid,stop))
         else:
@@ -444,7 +470,7 @@ def run_job(job):
     uid=job['uid']
     opts=json.loads(job['args'])
     if job['kind']=='sample':
-        return collect_sample(uid,strategy(opts))
+        return collect_sample(uid,strategy(opts),job['id'])
     if job['kind']=='sitewide':
         board=sitewide.view(opts)
         if not board['available'] or board['missing']:
@@ -480,9 +506,11 @@ def schedule(conn,now):
         conn.execute('BEGIN IMMEDIATE')
     for uid,slot in heat_history.due(conn,now):
         enqueue(conn,uid,'review_heat',{},slot)
-    kind='sitewide' if sitewide.CATALOG.is_file() else 'sample'
+    default_kind='sitewide' if sitewide.CATALOG.is_file() else 'sample'
     for uid, task, raw in conn.execute('SELECT uid,id,options FROM schedules WHERE enabled=1'):
-        opts=strategy(json.loads(raw))
+        stored=json.loads(raw)
+        kind='sample' if stored.get('scope')=='sample' else default_kind
+        opts=strategy(stored)
         if now.weekday() in opts['weekdays'] and now.strftime('%H:%M')==opts['at']:
             if kind=='sample' and (pause_info(conn,uid) or conn.execute('SELECT 1 FROM sample_holds WHERE uid=?',(uid,)).fetchone()):
                 continue
@@ -515,7 +543,7 @@ def worker():
             conn.execute('UPDATE jobs SET state=?,message=? WHERE id=?',(status,message[:300],job['id']))
             conn.execute('DELETE FROM detail_cache WHERE checked<?',(int(time.time())-1800,))
             conn.execute("DELETE FROM heat_samples WHERE uid=? AND at<?",(job['uid'],int(time.time())-30*heat_history.DAY))
-            conn.execute("DELETE FROM jobs WHERE uid=? AND id NOT IN (SELECT id FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 100) AND created<?",
+            conn.execute("DELETE FROM jobs WHERE uid=? AND kind!='sample' AND id NOT IN (SELECT id FROM jobs WHERE uid=? AND kind!='sample' ORDER BY id DESC LIMIT 100) AND created<?",
                          (job['uid'],job['uid'],int(time.time())-86400))
 
 class Handler(BaseHTTPRequestHandler):

@@ -70,13 +70,18 @@ class HeatHistoryTests(unittest.TestCase):
 
     def test_schedules_and_observation_limits(self):
         now = dt.datetime(2026,12,10,9,6,tzinfo=service.SHANGHAI)
-        rows=[item(100001+n,want_count=10+n) for n in range(12)]
+        rows=[item(100001+n,want_count=10+n,description="百度网盘发货") for n in range(12)]
         with service.db() as c:
             service.save_board(c,1,{},rows)
             hist.set_enabled(c,1,True,int(now.timestamp())-3600)
             before=hist.watched(c,1)
             self.assertEqual(before,[r['item_id'] for r in rows[2:]])
-            with self.assertRaises(ValueError):hist.watch(c,1,'100001',True)
+            hist.watch(c,1,'100001',True)
+            self.assertEqual([r['item'] for r in hist.candidate_page(c,1,1)['items']],['100001'])
+            hist.prioritize(c,1,'100001',before[0])
+            self.assertIn(before[0],[r['item'] for r in hist.candidate_page(c,1,1)['items']])
+            self.assertEqual(len(hist.watched(c,1)),10)
+            hist.prioritize(c,1,before[0],'100001')
             service.schedule(c,now)
             service.schedule(c,now)
             self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE kind='review_heat'").fetchone()[0],1)
