@@ -101,6 +101,8 @@ type Props = {
  history:HeatHistory;
  /** 已导入且未在当前目标账号确认发布的来源商品 ID，仅用于观察视图排序。 */
  priorityItems?:ReadonlySet<string>;
+ /** 当前发布目标账号下已确认发布的来源商品 ID。 */
+ publishedItems?:ReadonlySet<string>;
  /** 平台验证暂停期间禁用复查请求。 */
  readPaused?:boolean;
  /** 当前是否有未完成的页面操作。 */
@@ -160,11 +162,13 @@ function comparisonDuration(/* 两次实际观测相隔的秒数。 */seconds:nu
 }
 
 /** 默认展示合格历史商品和全部手动导入商品，观察视图展示全部已观察商品。 */
-export default function HeatTrends({history,priorityItems,busy,reviewBusy,readPaused,onWatch,onPause,onReview,renderAction}:Props){
+export default function HeatTrends({history,priorityItems,publishedItems,busy,reviewBusy,readPaused,onWatch,onPause,onReview,renderAction}:Props){
  /** 窗口、观察筛选和页码由用户操作拥有，切换条件后回到第一页。 */
  const [days,setDays]=useState('1');
  /** 观察开关在历史及导入记录和完整观察名单之间切换。 */
  const [onlyWatched,setOnlyWatched]=useState(false);
+ /** 未发布筛选独立于时间窗口和重点观察。 */
+ const [onlyUnpublished,setOnlyUnpublished]=useState(false);
  /** 页码仅用于本地已加载记录。 */
  const [page,setPage]=useState(1);
  /** 旧服务缺少升温结果字段时，也只接受所选指标真实净增为正的快照。 */
@@ -181,7 +185,9 @@ export default function HeatTrends({history,priorityItems,busy,reviewBusy,readPa
   .sort(/* 左右商品只比较导入待发布优先级，同组返回零以保留原顺序。 */(left,right)=>
    Number(priorityItems?.has(right.item)??false)-Number(priorityItems?.has(left.item)??false));
  /** 默认结果合并合格历史与导入记录，勾选后切换至完整观察名单。 */
- const rows=onlyWatched?watchedRows:historical;
+ const candidates=onlyWatched?watchedRows:historical;
+ /** 先按目标账号过滤，再计算覆盖数和分页，保留原有排序。 */
+ const rows=onlyUnpublished?candidates.filter(/* 仅排除已确认成功的商品。 */row=>!publishedItems?.has(row.item)):candidates;
  /** 数据刷新缩短末页时派生安全页码，不增加额外请求。 */
  const pages=Math.max(1,Math.ceil(rows.length/pageSize));
  /** 结果减少时安全落在当前末页。 */
@@ -189,7 +195,11 @@ export default function HeatTrends({history,priorityItems,busy,reviewBusy,readPa
  /** 当前页不改变全局排序与总记录数。 */
  const pageRows=rows.slice((currentPage-1)*pageSize,currentPage*pageSize);
  /** 服务端统计说明有多少合格商品具备当前窗口的真实基线。 */
- const coverage=history.window_counts?.[days];
+ const coverage=onlyUnpublished?{
+  total:rows.length,
+  comparable:rows.filter(/* 仅统计有对应基线的商品。 */row=>row.change[metric]!=null).length,
+  rising:rows.filter(/* 与服务端的升温统计使用相同的主指标。 */row=>(row.change[metric]?.delta??0)>0).length,
+ }:history.window_counts?.[days];
  /** 最近复查任务独立于当前查看窗口。 */
  const review=history.review;
  /** 只有排队或运行中的复查允许暂停，同时阻止重复提交。 */
@@ -201,7 +211,10 @@ export default function HeatTrends({history,priorityItems,busy,reviewBusy,readPa
     {Object.entries({'1':'近 24 小时','3':'近 3 天','7':'近 7 天'}).map(/* 窗口键绑定对应的时间文案。 */([key,label])=><button key={key} type="button" aria-pressed={days===key}
      className={control+(days===key?' border-slate-700 font-semibold':'')} onClick={/* 切换窗口后回到第一页。 */()=>{setDays(key);setPage(1)}}>{label}</button>)}
    </div>
-   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyWatched} onChange={/* 切换观察条件后回到第一页。 */event=>{setOnlyWatched(event.target.checked);setPage(1)}}/>仅看重点观察 <span className="tabular-nums text-slate-500">{history.watched.length}/{history.watch_limit??20}</span></label>
+   <div className="flex flex-wrap items-center gap-4">
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyUnpublished} onChange={/* 筛选后从第一页查看。 */event=>{setOnlyUnpublished(event.target.checked);setPage(1)}}/>仅看未发布</label>
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyWatched} onChange={/* 切换观察条件后回到第一页。 */event=>{setOnlyWatched(event.target.checked);setPage(1)}}/>仅看重点观察 <span className="tabular-nums text-slate-500">{history.watched.length}/{history.watch_limit??20}</span></label>
+   </div>
   </div>
   <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
    <span>手动复查全部历史采集和已导入商品，不限价格。每批 5 件，逐条间隔 3 秒。定时复查跳过近 6 小时指标齐全的商品 · {history.enabled?'每天 09:00、12:00、15:00、18:00（北京时间）':'已暂停'}</span>
@@ -211,9 +224,9 @@ export default function HeatTrends({history,priorityItems,busy,reviewBusy,readPa
   {running&&!!review?.pause_requested&&<p className="text-xs text-slate-500">当前批次结果保存后暂停后续读取。</p>}
   {!!history.pending&&<p className="text-xs text-amber-700">{running?'待处理':'下次优先补查'} {history.pending} 件 · 完整跨度优先，短期变化单独排序</p>}
   {review&&<p className="text-xs text-slate-600" role="status">最近复查提交时间　<strong>{clock.format(review.created*1000)}</strong>　{review.message||(running?'已入队或正在核验':'已完成')}</p>}
-  {onlyWatched?<p className="text-xs text-slate-500">重点观察共 {watchedRows.length} 件，包含零增长、负增长和暂无可比数据的商品。</p>:
-   coverage&&<p className="text-xs text-slate-500">历史采集与已导入共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。净增按下方对比起点和终点计算。</p>}
-  {!rows.length?<p className="py-5 text-sm text-slate-500">{onlyWatched?'暂无重点观察商品。':'暂无符合采集条件的历史商品或已导入商品。'}</p>:
+  {onlyWatched?<p className="text-xs text-slate-500">重点观察{onlyUnpublished?'中未发布':''}共 {rows.length} 件，包含零增长、负增长和暂无可比数据的商品。</p>:
+   coverage&&<p className="text-xs text-slate-500">历史采集与已导入{onlyUnpublished?'中未发布':''}共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。净增按下方对比起点和终点计算。</p>}
+  {!rows.length?<p className="py-5 text-sm text-slate-500">{onlyUnpublished?'当前筛选条件下暂无未发布商品。':onlyWatched?'暂无重点观察商品。':'暂无符合采集条件的历史商品或已导入商品。'}</p>:
    <ul className="mt-3 divide-y">{/* 每页保持真实净增排序，序号在分页间连续。 */}{pageRows.map(/* 商品和页内下标共同确定行内容与序号。 */(row,index)=>{
     /** 当前商品的观察关系由完整服务端快照派生。 */
     const watched=history.watched.includes(row.item);

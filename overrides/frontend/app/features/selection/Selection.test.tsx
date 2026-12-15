@@ -518,6 +518,14 @@ it('观察视图按当前目标账号优先展示已导入未发布商品，发�
  });
  render(<Selection/>);
  fireEvent.click(await screen.findByRole('button',{name:'近期升温'}));
+ /** 当前账号排除两件确认发布的来源，失败、待处理及缺目标 ID 的记录仍可见。 */
+ const filter=screen.getByRole('checkbox',{name:'仅看未发布'});
+ fireEvent.click(filter);
+ expect(screen.getAllByRole('link',{name:/^排序资源/}).map(link=>link.textContent?.trim())).toEqual([0,2,4,5,6,7].map(i=>'排序资源 '+i));
+ fireEvent.change(screen.getByRole('combobox',{name:'发布到'}),{target:{value:'456'}});
+ expect(screen.getAllByRole('link',{name:/^排序资源/}).map(link=>link.textContent?.trim())).toEqual([0,1,3,4,5,6,7].map(i=>'排序资源 '+i));
+ fireEvent.change(screen.getByRole('combobox',{name:'发布到'}),{target:{value:'123'}});
+ fireEvent.click(filter);
  fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
  expect(screen.getAllByRole('link',{name:/^排序资源/}).map(/* 只核对来源商品行的排序。 */link=>link.textContent?.trim())).toEqual([2,4,5,6,7,0,1,3].map(/* 已发布与未导入记录保持原有相对顺序。 */index=>'排序资源 '+index));
  fireEvent.change(screen.getByRole('combobox',{name:'发布到'}),{target:{value:'456'}});

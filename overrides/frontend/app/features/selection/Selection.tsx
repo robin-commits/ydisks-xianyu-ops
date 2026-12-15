@@ -277,11 +277,13 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
      publishLock.current=false;setPublishing('');
    }
  }
- /** 已导入且在当前目标账号尚未确认发布的商品优先展示，直接从页面快照派生。 */
+ /** 与每行的已发布标记复用同一判定，只统计当前目标账号。 */
+ const publishedItems=new Set((board?.listings??[])
+  .filter(/* 其他账号发布过的来源仍可在当前账号发布。 */listing=>listing.target===target&&isPublished(listing))
+  .map(/* 以来源商品 ID 匹配历史和导入记录。 */listing=>listing.item));
+ /** 观察列表优先展示当前账号尚未发布的导入商品。 */
  const priorityItems=new Set((board?.imports??[])
-  .filter(/* 导入商品按来源 ID 匹配当前目标账号的发布结果。 */product=>!isPublished(
-   board?.listings.find(/* 发布关联必须同时属于当前商品与当前目标账号。 */listing=>listing.item===product.item_id&&listing.target===target)
-  ))
+  .filter(/* 排序和筛选使用相同的发布状态。 */product=>!publishedItems.has(product.item_id))
   .map(/* 优先级集合只保存来源商品 ID，供观察列表本地排序。 */product=>product.item_id));
  /** 历史与升温视图复用目标账号的发布关联，记录发布来源与排名。 */
  function savedPublication(item:string,source:string,rank:number){
@@ -441,7 +443,7 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
     board.heat_history?.review?.state,board.heat_history?.review?.message,
    ].join('/')} read={post}
      renderAction={/* 当前页的全局序号。 */(item,rank)=>savedActions(item,'history',rank)}/>:
-    tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} priorityItems={priorityItems} busy={busy} reviewBusy={!!activeManual} onWatch={watchItem}
+    tab==='trends'?board.heat_history&&<HeatTrends history={board.heat_history} priorityItems={priorityItems} publishedItems={publishedItems} busy={busy} reviewBusy={!!activeManual} onWatch={watchItem}
      renderAction={/* 记录当前升温视图中的排名。 */(item,rank)=>savedPublication(item,'trends',rank)}
      readPaused={platformPaused} onPause={/* 暂停当前复查，结果由后台保存并通过轮询更新。 */()=>void perform(/* 短请求状态保护暂停提交。 */async()=>{await post('heat_pause')})}
      onReview={/* 提交新的复查任务，后续由页面轮询跟踪。 */()=>void perform(/* 仅等待任务入队，不占用后台任务状态。 */async()=>{await post('heat_review',{account:target})})}/>:!shownProducts.length?<div className="py-9 text-center text-sm text-slate-500"><Search className="mx-auto mb-2" size={21}/>{tab==='imports'?'还没有导入商品':'暂无符合条件的虚拟商品热度记录'}</div>:

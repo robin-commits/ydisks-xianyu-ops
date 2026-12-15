@@ -263,3 +263,34 @@ it('9 日至 15 日的六天差值不能显示为一天净增',()=>{
  expect(screen.queryByText('对比跨度')).toBeNull();
  expect(screen.getAllByText('数据不足').length).toBeGreaterThan(0);
 });
+
+it('仅看未发布先筛选再分页，随窗口和发布结果更新，可叠加重点观察',()=>{
+ /** 发布状态独立于采集时间和观察名单。 */
+ const rows=Array.from({length:15},/* 每件商品独立参与排序。 */(_,i)=>row(800000+i,i-4));
+ /** 用同一份快照验证窗口切换不会清除复选框。 */
+ const history:HeatHistory={enabled:true,watched:['800000','800004'],windows:{'1':rows,'3':rows,'7':rows},
+  history_ids:{'1':rows.map(r=>r.item),'3':rows.map(r=>r.item),'7':rows.map(r=>r.item)}};
+ /** 前三件已发布，余下十二件中一件零增长、一件负增长。 */
+ const props={history,busy:false,publishedItems:new Set(['800000','800001','800002']),onWatch:vi.fn(),onPause:vi.fn(),onReview:vi.fn()};
+ const {rerender}=render(<HeatTrends {...props}/>);
+ const filter=screen.getByRole('checkbox',{name:'仅看未发布'}) as HTMLInputElement;
+ expect(filter.checked).toBe(false);
+ fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+ fireEvent.click(filter);
+ expect(screen.getByText('第 1 / 2 页')).toBeTruthy();
+ expect(screen.getByText('共 12 件 · 每页 10 件')).toBeTruthy();
+ expect(screen.getByText(/未发布共 12 件，具备本窗口可比数据 12 件，升温 10 件/)).toBeTruthy();
+ expect(screen.queryByText('资源 800000')).toBeNull();
+ expect(screen.getByText('资源 800012')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'近 7 天'}));
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ expect(filter.checked).toBe(true);
+ expect(screen.getByText('共 1 件 · 每页 10 件')).toBeTruthy();
+ expect(screen.getByText('资源 800004')).toBeTruthy();
+ rerender(<HeatTrends {...props} publishedItems={new Set([...props.publishedItems,'800004'])}/>);
+ expect(screen.getByText('当前筛选条件下暂无未发布商品。')).toBeTruthy();
+ fireEvent.click(filter);
+ expect(screen.getByText('共 2 件 · 每页 10 件')).toBeTruthy();
+ expect(props.onReview).not.toHaveBeenCalled();
+ expect(props.onWatch).not.toHaveBeenCalled();
+});
