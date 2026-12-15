@@ -12,7 +12,7 @@ getShippingRules,
 import { batchStatusClass,batchStatusText,toBatchFallbackCategory } from '../batchState';
 import { BatchPhaseIndicator } from '../components/BatchPhaseIndicator';
 import { CategoryCandidatePicker } from '../components/CategoryCandidatePicker';
-import { getAccountOrder, sortAccounts } from '../../accounts/accountOrder';
+import { getAccountOrder, sortAccounts } from '../../../../shared/accounts/accountOrder';
 import { ItemMoreActions } from '../components/ItemMoreActions';
 import { SellerItemEditor, type SellerEditorPreview } from '../components/SellerItemEditor';
 import { OffShelfItems } from '../components/OffShelfItems';
@@ -64,7 +64,7 @@ const itemAIStatusClass: Record<ItemAIOverride, string> = {
 };
 
 // ItemList 渲染商品列表组件。
-const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesEditor: ImagesEditor, publishSpecsEditor: SpecsEditor, itemAISettingsModal: ItemAISettingsModal, itemStockModal: ItemStockModal, libraryImagePicker: LibraryPicker }) => {
+const ItemList: React.FC<ItemListProps> = ({ initialAccountId = '', onAccountChange, onConfigureDelivery, publishImagesEditor: ImagesEditor, publishSpecsEditor: SpecsEditor, itemAISettingsModal: ItemAISettingsModal, itemStockModal: ItemStockModal, libraryImagePicker: LibraryPicker }) => {
   // libraryPickerOpen 表示单品发布的图片库选择器是否打开，属于瞬时 UI 状态。
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   // [items, 解构得到当前 Hook 返回的状态和操作函数。
@@ -73,8 +73,8 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
   const [shippingRules, setShippingRules] = useState<ShippingRule[]>([]);
   // [accounts, 解构得到当前 Hook 返回的状态和操作函数。
   const [accounts, setAccounts] = useState<AccountDetail[]>([]);
-  // [selectedAccount, 解构得到当前 Hook 返回的状态和操作函数。
-  const [selectedAccount, setSelectedAccount] = useState<string>('');
+  // selectedAccount、setSelectedAccount 保留会话中的商品页账号，首屏参考数据返回后校验归属。
+  const [selectedAccount, setSelectedAccount] = useState<string>(initialAccountId);
   // ruleFilter 保存用户选择的交易自动化覆盖筛选，空串表示不筛选；可见商品由它与规则列表推导，不存副本。
   const [ruleFilter, setRuleFilter] = useState<RuleCoverageFilter>('');
   // viewMode 是用户选择的商品展示模式，初值读取本地偏好。
@@ -89,6 +89,11 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
   const [showOffShelf, setShowOffShelf] = useState(false);
   // copyTarget 保存待同步到其他账号的源商品。
   const [copyTarget, setCopyTarget] = useState<Item | null>(null);
+  useEffect(/* 将已载入账号列表中的当前选择同步到应用壳，切换页面后继续使用。 */ () => {
+    if (accounts.some(/* account 是当前用户可见的非敏感账号摘要。 */ account => account.id === selectedAccount)) {
+      onAccountChange?.(selectedAccount);
+    }
+  }, [accounts, selectedAccount, onAccountChange]);
   // itemsRequestGeneration 标识商品列表最新一次读取，旧响应不得覆盖较新的同步或刷新结果。
   const itemsRequestGeneration = useRef(0);
   const activeAccount = useRef('');
@@ -261,7 +266,9 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
         // orderedAccounts 是当前用户保存的账号顺序。
         const orderedAccounts = sortAccounts(accountList, order);
         setAccounts(orderedAccounts);
-        setSelectedAccount(orderedAccounts[0]?.id || '');
+        setSelectedAccount(/* current 是本次挂载时继承或用户刚选中的账号，仅在仍有效时保留。 */ current =>
+          orderedAccounts.some(/* account 是可继续使用的账号。 */ account => account.id === current) ? current : orderedAccounts[0]?.id || '',
+        );
         setShippingRules(ruleList);
         // recoverable 可恢复任务。
         const recoverable = batches.find(/* 当前回调处理集合中的单个元素。 */ batch => ['running', 'canceling'].includes(batch.status))
@@ -311,13 +318,14 @@ const ItemList: React.FC<ItemListProps> = ({ onConfigureDelivery, publishImagesE
     const account = accountMap.get(cookieId);
     // name 名称。
     const name = account?.remark || account?.nickname;
-    return name ? `${name} · ${cookieId.slice(0, 6)}` : `账号 ${cookieId.slice(0, 8)}`;
+    return name?.replace(/\s*[·•]\s*\d+\s*$/u, '').trim() || '未命名账号';
   };
   // accountNickname 账号昵称。
   const accountNickname = (cookieId: string) => {
     // account 账号。
     const account = accountMap.get(cookieId);
-    return account?.remark || account?.nickname || '未命名账号';
+    const name = account?.remark || account?.nickname;
+    return name?.replace(/\s*[·•]\s*\d+\s*$/u, '').trim() || '未命名账号';
   };
 
   // handleItemAISettingsSaved 将已保存的覆盖状态同步回列表，避免额外刷新或逐商品请求。

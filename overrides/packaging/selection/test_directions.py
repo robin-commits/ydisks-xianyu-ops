@@ -52,13 +52,13 @@ class MaterialTests(unittest.TestCase):
         with service.db() as c:
             chosen=self.sample(c,100001,11,6);self.sample(c,100002,22,7)
             service.save_board(c,1,{'sort':'want_count'},[chosen])
-            bind=dict(action='bind',item='100001',target='123',batch='batch_first',source='rising')
+            bind=dict(action='bind',item='100001',target='123',batch='batch_first',source='rising',rank=4)
             service.action(c,1,bind)
             service.action(c,1,dict(bind,batch='batch_retry',source='wanted'))
             self.assertEqual(c.execute('SELECT source FROM selection_trials').fetchone()[0],'rising')
             service.action(c,1,dict(bind,target='456',batch='batch_second',source='wanted'))
             service.action(c,1,dict(bind,target='789',batch='batch_ordinary',source=None))
-            self.assertEqual(c.execute('SELECT count(*) FROM selection_trials').fetchone()[0],2)
+            self.assertEqual(c.execute('SELECT count(*) FROM selection_trials').fetchone()[0],3)
             with self.assertRaises(ValueError):trials.save_cost(c,2,'batch_first','1')
             with self.assertRaises(ValueError):trials.save_cost(c,1,'batch_first','0.003')
             trials.save_cost(c,1,'batch_first','0.50')
@@ -74,6 +74,13 @@ class MaterialTests(unittest.TestCase):
             """)
         with service.db() as c:
             first,second=trials.report(c,1,service.PUBLISH_DATABASE,self.now)
+            self.assertEqual(first['snapshot']['rank'],4)
+            self.assertEqual(first['snapshot']['want_count'],10)
+            self.assertEqual([trials.report(c,1,service.PUBLISH_DATABASE,self.now,d)[0]['paid']
+                              for d in (1,3,7,30)],[0,1,1,2])
+            for days in (0,2,True,'7',None):
+                with self.assertRaises(ValueError):
+                    service.action(c,1,dict(action='trial_report',days=days))
             self.assertEqual((first['mature'],first['paid'],first['refunds'],first['net']),(True,1,100,150))
             self.assertEqual((second['paid'],second['cost'],second['net']),(0,None,None))
             self.assertEqual(trials.report(c,2,service.PUBLISH_DATABASE,self.now),[])
@@ -82,3 +89,20 @@ class MaterialTests(unittest.TestCase):
         with service.db() as c:
             first=trials.report(c,1,service.PUBLISH_DATABASE,self.now)[0]
             self.assertEqual((first['uncertain'],first['net']),(1,None))
+
+    def test_backfill_never_guesses_or_overwrites_origin_and_cost(self):
+        with service.db() as conn:
+            conn.execute("INSERT INTO listings VALUES(1,'100010','123','batch_old')")
+            for n,source in enumerate(trials.SOURCES):
+                key=str(500000+n)
+                self.sample(conn,int(key),10,1)
+                service.action(conn,1,dict(action='bind',item=key,target='123',batch='batch_'+key,
+                                           rank=n+1,source=source))
+            trials.save_cost(conn,1,'batch_500000','0.75')
+        service.setup()
+        service.setup()
+        with service.db() as conn:
+            legacy=conn.execute("SELECT source,snapshot FROM selection_trials WHERE batch='batch_old'").fetchone()
+            self.assertEqual(tuple(legacy),('legacy',None))
+            self.assertEqual(conn.execute('SELECT count(*) FROM selection_trials').fetchone()[0],len(trials.SOURCES)+1)
+            self.assertEqual(tuple(conn.execute("SELECT source,cost_cents FROM selection_trials WHERE batch='batch_500000'").fetchone()),('today',75))

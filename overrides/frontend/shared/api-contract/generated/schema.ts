@@ -614,6 +614,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/delivery-templates/baidu-resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 浏览或绑定当前管理员的网盘发货资源 */
+        post: operations["manageBaiduDeliveryResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/delivery-templates/{template_id}": {
         parameters: {
             query?: never;
@@ -7605,6 +7622,98 @@ export interface operations {
             };
         };
     };
+    manageBaiduDeliveryResource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    action: "list" | "bind";
+                    path: string;
+                    id?: string;
+                    page?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description 目录页或验证过的发货资源标识 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        token?: string;
+                        more?: boolean;
+                        entries?: {
+                            name: string;
+                            id: string;
+                            folder: boolean;
+                        }[];
+                    };
+                };
+            };
+            /** @description 统一错误响应 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 统一错误响应 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     getApiV1DeliveryTemplatesBytemplate_id: {
         parameters: {
             query?: never;
@@ -10660,6 +10769,10 @@ export interface operations {
             content: {
                 "application/json": {
                     action: string;
+                    /** @description 当前用户选择的采集或详情读取账号，省略时使用已保存选择 */
+                    account?: string;
+                    /** @description account_rotation 操作的轮询开关 */
+                    rotation?: boolean;
                 } & {
                     [key: string]: unknown;
                 };

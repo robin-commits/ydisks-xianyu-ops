@@ -6,6 +6,8 @@ This Wiki is for operators of the management console. **New here? Follow the ste
 
 ## Recommended launch path
 
+Desktop navigation follows Dashboard, Account Management, Chat, Sales Statistics, Product Selection, Product List, Delivery Templates, Automation Rules, Resource Library, Card Inventory, Order Management, Notifications, API Management, System and AI, and Runtime Logs. System and AI and Runtime Logs are visible to administrators.
+
 1. Choose a deployment method: Docker Compose, a Linux package, a Windows package, a macOS package, or source execution.
 2. For Docker Compose, set `POSTGRES_*`, `DATABASE_URL`, `XIANYU_DATA_KEY`, and `XIANYU_ADMIN_PASSWORD`. For other methods, open the management page after starting the service and set the password on the first-run initialization page.
 3. Set and back up `XIANYU_DATA_KEY`; the default administrator username is `admin`.

@@ -1,19 +1,36 @@
 """从账号实际看到的推荐卡片和已核验详情生成样本榜，按用户和商品去重。"""
+import hashlib
 import heapq
+import math
 import json
 import re
 from market import DEFAULT, HEAT_METRICS, cloud_delivery_evidence, direct_id, file_evidence, within_price
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS sample_recent(
+ uid INTEGER NOT NULL,item TEXT NOT NULL,fingerprint TEXT NOT NULL,checked INTEGER NOT NULL,
+ PRIMARY KEY(uid,item));
+CREATE TABLE IF NOT EXISTS sample_diagnostics(
+ id INTEGER PRIMARY KEY,uid INTEGER NOT NULL,account TEXT NOT NULL,seen INTEGER NOT NULL,
+ homepage INTEGER NOT NULL,archived INTEGER NOT NULL,recent INTEGER NOT NULL,details INTEGER NOT NULL,
+ unavailable INTEGER NOT NULL,price INTEGER NOT NULL,delivery INTEGER NOT NULL,missing INTEGER NOT NULL,ranked INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS sample_diagnostics_recent ON sample_diagnostics(uid,seen);
 CREATE TABLE IF NOT EXISTS sample_holds(uid INTEGER PRIMARY KEY,reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sample_preferences(uid INTEGER PRIMARY KEY,options TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sample_status(uid INTEGER PRIMARY KEY,seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sample_collection_counts(
+ uid INTEGER PRIMARY KEY,seen INTEGER NOT NULL,homepage INTEGER NOT NULL,
+ candidates INTEGER NOT NULL,details INTEGER NOT NULL,ranked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS collection_history(
- uid INTEGER NOT NULL,item TEXT NOT NULL,at INTEGER NOT NULL,body TEXT NOT NULL, PRIMARY KEY(uid,item));
+ uid INTEGER NOT NULL,item TEXT NOT NULL,at INTEGER NOT NULL,body TEXT NOT NULL,first_seen INTEGER NOT NULL,
+ current INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(uid,item));
 CREATE INDEX IF NOT EXISTS collection_history_recent ON collection_history(uid,at DESC,item);
 """
-DETAIL_LIMIT = 3
+RECHECK_AFTER = 6 * 3600
+DETAIL_BATCH_SIZE = 3
 PAGE_SIZE = 10
+MAX_LEADS = 3
+HISTORY_LIMIT = 500
 
 
 def cards_from_links(links):
@@ -29,22 +46,48 @@ def cards_from_links(links):
         price=re.search(r'[¥￥]\s*(\d+(?:\.\d{1,2})?)',text)
         title=(text[:price.start()] if price else text).strip() or str(link.get('alt') or '')
         card=dict(item_id=key,title=title[:500],price=price[1] if price else '')
+        # 卡片只用于分配详情读取机会，不能写作实测指标。
+        hint=re.search(r'(?<![0-9.])([0-9]{1,7}(?:[.][0-9]{1,2})?)\s*(万|千)?\+?\s*人?想要',text)
+        if hint:
+            card['interest']=int(float(hint[1])*{'万':10000,'千':1000,None:1}[hint[2]])
         previous=cards.get(key)
         if previous is None or (bool(card['price']),len(title))>(bool(previous['price']),len(previous['title'])):
             cards[key]=card
     return list(cards.values())
 
 
-def next_details(conn,uid,cards,opts):
-    # 首页卡片只在本轮内使用。优先核验有交付线索且尚未采到的商品。
-    choices=[]
-    for card in cards:
-        if card.get('price') and not within_price(card,opts):
+def detail_plan(conn, uid, cards, opts, now):
+    # 数据按用户合并。复查负责已保存的商品，未取到详情的卡片下次仍可尝试。
+    known = {r[0] for r in conn.execute("""SELECT item FROM collection_history WHERE uid=?1
+        UNION SELECT item FROM products WHERE uid=?1 AND imported=1""", (uid,))}
+    rejected = dict(conn.execute("""SELECT item,fingerprint FROM sample_recent
+        WHERE uid=? AND checked>?""", (uid, now-RECHECK_AFTER)))
+    unique = {card['item_id']: card for card in cards}
+    priorities, fingerprints = {}, {}
+    stats = dict(homepage=len(unique), archived=0, recent=0, unavailable=0, price=0, delivery=0, missing=0)
+    for key, card in unique.items():
+        if key in known:
+            stats['archived'] += 1
             continue
-        row=conn.execute('SELECT at FROM collection_history WHERE uid=? AND item=?',(uid,card['item_id'])).fetchone()
-        clue=0 if cloud_delivery_evidence(card) else 1 if file_evidence(card) else 2
-        choices.append((clue,row[0] if row else 0,card['item_id']))
-    return [key for _,_,key in heapq.nsmallest(DETAIL_LIMIT,choices)]
+        fields = [card.get('title'), card.get('price'), opts['minimum'], opts['maximum']]
+        fingerprint = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+        if rejected.get(key) == fingerprint:
+            stats['recent'] += 1
+            continue
+        outside = bool(card.get('price')) and not within_price(card, opts)
+        clue = 0 if cloud_delivery_evidence(card) else 1 if file_evidence(card) else 2
+        priorities[key] = (outside, clue, key)
+        fingerprints[key] = fingerprint
+    return sorted(priorities, key=priorities.get), fingerprints, stats
+
+
+def diagnostics(conn, uid, seen, now):
+    row = conn.execute("""SELECT account,archived,recent,unavailable,price,delivery,missing
+        FROM sample_diagnostics WHERE uid=? AND seen=? ORDER BY id DESC LIMIT 1""", (uid, seen)).fetchone()
+    accounts = conn.execute("""SELECT account,count(*) AS runs,sum(details) AS details,sum(ranked) AS ranked
+        FROM sample_diagnostics WHERE uid=? AND seen>=? GROUP BY account ORDER BY sum(ranked) DESC, account""",
+        (uid, now-7*86400))
+    return dict(last=dict(row) if row else None, accounts=[dict(r) for r in accounts])
 
 
 def options(conn,uid,defaults):
@@ -52,12 +95,38 @@ def options(conn,uid,defaults):
     return json.loads(row[0]) if row else defaults
 
 
+def screen(item, opts):
+    if item.get('status') not in ('在线', '在售'):
+        return None, 'unavailable'
+    if item.get('price_kind') != 'fixed' or not within_price(item, opts):
+        return None, 'price'
+    evidence = cloud_delivery_evidence(item)
+    if not evidence:
+        return None, 'delivery'
+    return evidence, 'missing' if item.get(opts['sort']) is None else None
+
+
 def eligible_evidence(item, opts):
-    if item.get('status') in ('在线','在售') and item.get('price_kind')=='fixed' and within_price(item,opts):
-        return cloud_delivery_evidence(item)
+    return screen(item, opts)[0]
 
 
-def board(conn,uid,opts,page=1):
+def board_key(item,keys):
+    """按用户选择的指标为主，兼顾其他实测热度与收藏、想要相对浏览的强度。"""
+    values=[item.get(k) for k in keys]
+    def valid(n):
+        return type(n) is int and n>=0
+    # 对数减弱历史累计大数的影响。浏览量和互动量必须来自同一详情。
+    score=sum(weight*math.log1p(n) for weight,n in zip((.78,.12,.10),values) if valid(n))
+    views=item.get('browse_count')
+    if valid(views) and views:
+        for k in ('want_count','collect_count'):
+            n=item.get(k)
+            if valid(n) and n<=views:
+                # 等效加 100 次浏览，压低小样本偶然的高互动比例。
+                score+=.09*math.log1p(100*n/(views+100))
+    return (-score, *(-n if valid(n) else 1 for n in values),item['item_id'])
+
+def board(conn,uid,opts,page=1,*,ranked_ids=None):
     if type(page) is not int or page<1:
         raise ValueError('页码必须是大于零的整数')
     products=conn.execute('SELECT count(*) FROM products WHERE uid=?',(uid,)).fetchone()[0]
@@ -67,7 +136,8 @@ def board(conn,uid,opts,page=1):
     def scored():
         nonlocal eligible,missing
         for row in conn.execute("""SELECT p.body,coalesce(e.available,1) available FROM products p
-                LEFT JOIN heat_entities e ON e.uid=p.uid AND e.item=p.item WHERE p.uid=?""",(uid,)):
+                JOIN collection_history h ON h.uid=p.uid AND h.item=p.item
+                LEFT JOIN heat_entities e ON e.uid=p.uid AND e.item=p.item WHERE p.uid=? AND h.current=1""",(uid,)):
             item=json.loads(row['body'])
             if not row['available']:
                 continue
@@ -78,26 +148,90 @@ def board(conn,uid,opts,page=1):
             if item.get(keys[0]) is None:
                 missing+=1
                 continue
-            score=tuple(-item[k] if type(item.get(k)) is int else 1 for k in keys)
+            # 来源统计覆盖所有分页，但只采集真实入榜 ID，不改变页面响应。
+            if ranked_ids is not None:
+                ranked_ids.add(item['item_id'])
             # 排序堆只保留指标和商品 ID，完整描述与图片仅为当前页读取。
-            yield (*score,item['item_id']),evidence
+            yield board_key(item,keys),evidence
     top=heapq.nsmallest(page*PAGE_SIZE,scored(),key=lambda entry:entry[0])
     pages=max(1,(eligible-missing+PAGE_SIZE-1)//PAGE_SIZE)
     page=min(page,pages)
     items=[]
     for score,evidence in top[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
-        row=conn.execute('SELECT body FROM products WHERE uid=? AND item=?',(uid,score[-1])).fetchone()
-        items.append(dict(json.loads(row[0]),file_evidence=evidence))
+        row=conn.execute('''SELECT p.body,p.collected_at FROM products p JOIN collection_history h
+            ON h.uid=p.uid AND h.item=p.item WHERE p.uid=? AND p.item=?''',(uid,score[-1])).fetchone()
+        items.append(dict(json.loads(row['body']),file_evidence=evidence,collected_at=row['collected_at']))
     seen=conn.execute('SELECT max(seen) FROM sample_status WHERE uid=?',(uid,)).fetchone()[0]
-    return dict(sort=opts['sort'],minimum=opts['minimum'],maximum=opts['maximum'],total=eligible,checked=eligible,eligible=eligible,missing=missing,captured=seen,page=page,page_size=PAGE_SIZE,pages=pages,items=items)
+    # 数量仅对应已成功换榜的同一次采集，旧记录缺失时保留未知值。
+    counts=conn.execute('SELECT homepage,candidates,details,ranked FROM sample_collection_counts WHERE uid=? AND seen=?',(uid,seen)).fetchone()
+    return dict(sort=opts['sort'],minimum=opts['minimum'],maximum=opts['maximum'],total=eligible,checked=eligible,eligible=eligible,missing=missing,captured=seen,collection_counts=dict(counts) if counts else None,page=page,page_size=PAGE_SIZE,pages=pages,items=items)
 
-def record(conn,uid,item,at,source,evidence):
+def record(conn,uid,item,at,source,evidence,current=False):
     fields=('item_id','title','price',*HEAT_METRICS)
     body={key:item.get(key) for key in fields}
     body.update(file_evidence=evidence,source=source)
-    conn.execute("""INSERT INTO collection_history(uid,item,at,body) VALUES(?,?,?,?)
+    saved=conn.execute('SELECT collected_at FROM products WHERE uid=? AND item=?',(uid,item['item_id'])).fetchone()
+    first_seen=saved[0] if saved and saved[0] is not None else at
+    # 只有首次采到的首页商品进入本轮榜，复查和重复导入保留其原有归属。
+    conn.execute("""INSERT INTO collection_history(uid,item,at,body,first_seen,current) VALUES(?,?,?,?,?,?)
         ON CONFLICT(uid,item) DO UPDATE SET at=excluded.at,body=excluded.body
-        WHERE excluded.at>=collection_history.at""",(uid,item['item_id'],at,json.dumps(body,ensure_ascii=False)))
+        WHERE excluded.at>=collection_history.at""",(uid,item['item_id'],at,json.dumps(body,ensure_ascii=False),first_seen,int(current)))
+
+
+def restore_history(conn):
+    """旧版漏归档详情只按既有真实详情观测恢复，沿用实际时间和指标。"""
+    for row in conn.execute("""SELECT p.uid,p.item,p.body FROM products p
+            LEFT JOIN collection_history h ON h.uid=p.uid AND h.item=p.item
+            WHERE h.item IS NULL""").fetchall():
+        uid,key=row['uid'],row['item']
+        pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
+        opts=options(conn,uid,{**DEFAULT,**(json.loads(pref[0]) if pref else {})})
+        item=json.loads(row['body'])
+        evidence=eligible_evidence(item,opts)
+        if not evidence:
+            continue
+        sample=conn.execute("""SELECT * FROM heat_samples WHERE uid=? AND item=?
+            AND source='detail' AND at>0 ORDER BY at DESC LIMIT 1""",(uid,key)).fetchone()
+        if sample is None:
+            continue
+        item.update({metric:sample[metric] for metric in HEAT_METRICS})
+        item['detail_checked_at']=sample['at']
+        item.pop('detail_reused',None)
+        conn.execute('UPDATE products SET body=? WHERE uid=? AND item=?',
+                     (json.dumps(item,ensure_ascii=False),uid,key))
+        record(conn,uid,item,sample['at'],'既有详情恢复',evidence)
+        conn.execute("""UPDATE collection_history SET first_seen=(SELECT min(at) FROM heat_samples
+            WHERE uid=?1 AND item=?2 AND source='detail' AND at>0) WHERE uid=?1 AND item=?2""",(uid,key))
+
+
+def prune_history(conn, uid, now):
+    total=conn.execute('SELECT count(*) FROM collection_history WHERE uid=? AND current=0',(uid,)).fetchone()[0]
+    if total <= HISTORY_LIMIT:
+        return
+    # 重点观察和最近七天的新商品优先，之后按七天想要、收藏、浏览增量保留。
+    rows=conn.execute("""SELECT h.item,coalesce(e.watched,0),h.first_seen,
+        h.at FROM collection_history h LEFT JOIN heat_entities e ON e.uid=h.uid AND e.item=h.item
+        WHERE h.uid=? AND h.current=0""",(uid,)).fetchall()
+    def priority(row):
+        key,watched,first_seen,last_seen=row
+        samples=conn.execute("""SELECT at,want_count,collect_count,browse_count FROM heat_samples
+            WHERE uid=? AND item=? AND at>=? ORDER BY at""",(uid,key,now-16*86400)).fetchall()
+        growth=[]
+        for column in range(1,4):
+            available=[s for s in samples if s[column] is not None]
+            latest=available[-1] if available and available[-1][0]>=now-8*86400 else None
+            baseline=min((s for s in available if latest and abs(s[0]-(latest[0]-7*86400))<=36*3600 and s[0]<latest[0]),
+                         key=lambda s:abs(s[0]-(latest[0]-7*86400)),default=None)
+            growth.append(max(0,latest[column]-baseline[column]) if baseline else 0)
+        return (-watched,-int(first_seen>=now-7*86400),*(-value for value in growth),-last_seen,key)
+    for key,*_ in sorted(rows,key=priority)[HISTORY_LIMIT:]:
+        conn.execute('DELETE FROM collection_history WHERE uid=? AND item=?',(uid,key))
+        keep=conn.execute("""SELECT 1 FROM products WHERE uid=?1 AND item=?2 AND imported=1
+            UNION ALL SELECT 1 FROM listings WHERE uid=?1 AND item=?2
+            UNION ALL SELECT 1 FROM heat_entities WHERE uid=?1 AND item=?2 AND watched=1 LIMIT 1""",(uid,key)).fetchone()
+        if not keep:
+            for table in ('products','heat_samples','heat_entities','heat_materials','detail_cache','heat_reviewed','heat_attempts'):
+                conn.execute(f'DELETE FROM {table} WHERE uid=? AND item=?',(uid,key))
 
 
 def discard(conn,uid,key):
@@ -155,9 +289,18 @@ def migrate(conn):
 def history(conn,uid,page):
     if type(page) is not int or page<1:
         raise ValueError('请选择有效的历史记录页码')
-    total=conn.execute('SELECT count(*) FROM collection_history WHERE uid=?',(uid,)).fetchone()[0]
+    total=conn.execute('SELECT count(*) FROM collection_history WHERE uid=? AND current=0',(uid,)).fetchone()[0]
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=min(page,pages)
-    rows=conn.execute("""SELECT at,body FROM collection_history WHERE uid=?
-        ORDER BY at DESC,item LIMIT ? OFFSET ?""",(uid,PAGE_SIZE,(page-1)*PAGE_SIZE))
-    return dict(items=[dict(json.loads(r['body']),at=r['at']) for r in rows],total=total,page=page,pages=pages)
+    rows=conn.execute("""SELECT h.item,h.at,h.body,p.body metadata,
+        CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at FROM collection_history h
+        LEFT JOIN products p ON p.uid=h.uid AND p.item=h.item WHERE h.uid=? AND h.current=0
+        ORDER BY collected_at DESC,h.item LIMIT ? OFFSET ?""",(uid,PAGE_SIZE,(page-1)*PAGE_SIZE))
+    items=[]
+    for row in rows:
+        # 指标来自最近归档，采集时间来自首次入库，元数据只补齐同用户缓存。
+        product=json.loads(row['metadata']) if row['metadata'] else {}
+        metadata={key:product[key] for key in ('images','seller','seller_url','url','category') if key in product}
+        items.append({**metadata,**json.loads(row['body']),'item_id':row['item'],
+                      'at':row['at'],'collected_at':row['collected_at']})
+    return dict(items=items,total=total,page=page,pages=pages)

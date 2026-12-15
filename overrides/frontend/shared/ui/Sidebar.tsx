@@ -36,19 +36,19 @@ interface SidebarProps {
 const Sidebar: React.FC<SidebarProps> = ({
   activeTab, isAdmin = false, collapsed, onToggleCollapsed, onNavigate, onLogout, buildInfo, hasUnreadChatMessage = false, themePreference, onCycleTheme,
 }) => {
-  // menuItems 侧边栏菜单项。
+  // menuItems 按桌面端业务操作顺序排列，仪表盘作为总览入口位于顶部。
   const menuItems = [
     { id: 'dashboard', icon: LayoutDashboard, label: '仪表盘' },
     { id: 'accounts', icon: Users, label: '账号管理' },
     { id: 'chat', icon: MessageCircleMore, label: '在线聊天' },
-    { id: 'library', icon: Library, label: '本地资源库' },
-    { id: 'cards', icon: CreditCard, label: '卡密库存' },
+    { id: 'sales', icon: TrendingUp, label: '销售统计' },
     { id: 'selection', icon: Compass, label: '选品推荐' },
     { id: 'items', icon: Box, label: '商品列表' },
-    { id: 'orders', icon: ShoppingBag, label: '订单管理' },
-    { id: 'sales', icon: TrendingUp, label: '销售统计' },
     { id: 'delivery-templates', icon: FileStack, label: '发货模板' },
     { id: 'rules', icon: Zap, label: '自动化规则' },
+    { id: 'library', icon: Library, label: '本地资源库' },
+    { id: 'cards', icon: CreditCard, label: '卡密库存' },
+    { id: 'orders', icon: ShoppingBag, label: '订单管理' },
     { id: 'notifications', icon: Bell, label: '通知设置' },
     { id: 'api-access', icon: KeyRound, label: 'API 管理' },
     ...(isAdmin ? [{ id: 'settings', icon: Settings, label: '系统与AI' }, { id: 'logs', icon: ScrollText, label: '运行日志' }] : []),

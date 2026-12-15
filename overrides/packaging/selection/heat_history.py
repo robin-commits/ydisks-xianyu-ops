@@ -1,5 +1,6 @@
 """按用户和商品保存实际观测的闲鱼热度，分别比较每个指标。"""
 import json
+import time
 from collections import defaultdict
 
 import directions
@@ -8,8 +9,8 @@ from market import DEFAULT, HEAT_METRICS, ITEM, card_wants, file_evidence
 
 HOUR = 3600
 DAY = 24 * HOUR
-LIMIT = 10
-TIMES = (9, 21)
+LIMIT = 20
+TIMES = (9, 12, 15, 18)
 WINDOWS = (1, 3, 7)
 TOLERANCE = 2 * HOUR
 FRESH = 18 * HOUR
@@ -26,6 +27,11 @@ CREATE TABLE IF NOT EXISTS heat_samples(
  PRIMARY KEY(uid,item,at));
 CREATE INDEX IF NOT EXISTS heat_samples_recent ON heat_samples(uid,at,item);
 CREATE TABLE IF NOT EXISTS heat_tracking(uid INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,changed INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS heat_reviewed(uid INTEGER NOT NULL,item TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(uid,item));
+CREATE TABLE IF NOT EXISTS heat_attempts(
+ uid INTEGER NOT NULL,item TEXT NOT NULL,at INTEGER,state TEXT NOT NULL, PRIMARY KEY(uid,item));
+CREATE TABLE IF NOT EXISTS heat_watch_exclusions(
+ uid INTEGER NOT NULL,item TEXT NOT NULL,reason TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(uid,item));
 """
 
 def exact(value):
@@ -41,9 +47,9 @@ def observe(conn, uid, item, at, source):
         counts = (exact(card_wants(item)), None, None)
         available = None
     else:
-        available = int(bool(file_evidence(item)) and item.get('status') in ('在线','在售'))
+        available = int((source=='import' or bool(file_evidence(item))) and item.get('status') in ('在线','在售'))
         counts = tuple(exact(item.get(k)) for k in HEAT_METRICS)
-        if not available:
+        if not available and source!='import':
             conn.execute('UPDATE heat_entities SET available=0 WHERE uid=? AND item=?',(uid,key))
             return
     if item.get('price') is not None:
@@ -75,6 +81,50 @@ def migrate(conn, now):
             if detail.get('detail_reused'):
                 conn.execute("UPDATE heat_samples SET want_count=NULL WHERE uid=? AND item=? AND at=? AND source='legacy'",(uid,detail['item_id'],at))
 
+def recover_saved_samples(conn, now):
+    # 旧版导入可能只保存详情。按真实观测时间恢复快照，已有同秒指标优先，入库时间不参与计算。
+    snapshots = conn.execute("""SELECT p.uid,p.item,p.body,json_extract(p.body,'$.detail_checked_at') AS at,
+        p.imported FROM products p WHERE p.imported=1 OR EXISTS(
+            SELECT 1 FROM collection_history h WHERE h.uid=p.uid AND h.item=p.item)
+        UNION ALL SELECT h.uid,h.item,h.body,h.at,coalesce(p.imported,0) FROM collection_history h
+        LEFT JOIN products p ON p.uid=h.uid AND p.item=h.item""").fetchall()
+    for row in snapshots:
+        detail = json.loads(row['body'])
+        at = row['at']
+        if (type(at) is not int or not now-30*DAY <= at <= now or detail.get('detail_reused')
+                or detail.get('item_id') != row['item']):
+            continue
+        counts = tuple(exact(detail.get(metric)) for metric in HEAT_METRICS)
+        if not any(value is not None for value in counts):
+            continue
+        conn.execute("""INSERT INTO heat_samples VALUES(?,?,?,?,?,?,?) ON CONFLICT(uid,item,at) DO UPDATE SET
+            want_count=coalesce(heat_samples.want_count,excluded.want_count),
+            collect_count=coalesce(heat_samples.collect_count,excluded.collect_count),
+            browse_count=coalesce(heat_samples.browse_count,excluded.browse_count)""",
+            (row['uid'],row['item'],at,*counts,'import' if row['imported'] else 'detail'))
+
+def migrate_reviews(conn):
+    # 旧版可能把空详情作为成功。只有同一秒有真实读数才能继承成功时间。
+    conn.execute("""INSERT OR IGNORE INTO heat_attempts
+        SELECT r.uid,r.item,r.at,CASE
+          WHEN coalesce(s.want_count,s.collect_count,s.browse_count) IS NULL THEN 'missing'
+          WHEN s.want_count IS NULL OR s.collect_count IS NULL OR s.browse_count IS NULL THEN 'partial'
+          ELSE 'complete' END
+        FROM heat_reviewed r LEFT JOIN heat_samples s USING(uid,item,at)""")
+    conn.execute("""DELETE FROM heat_reviewed AS r WHERE EXISTS(
+        SELECT 1 FROM heat_attempts a WHERE a.uid=r.uid AND a.item=r.item AND a.at=r.at AND a.state='missing')""")
+
+
+def change_order(change, days):
+    # 短时间样本只在相同跨度内比较增量，避免把刚导入的读数当作整日增长。
+    if not change:
+        return (2,0,0)
+    span = change['to']-change['from']
+    if abs(span-days*DAY)<=TOLERANCE:
+        return (0,0,-change['delta'])
+    return (1,-(span // HOUR),-change['delta'])
+
+
 def set_enabled(conn, uid, enabled, now):
     if type(enabled) is not bool:
         raise ValueError('复查状态无效')
@@ -84,8 +134,9 @@ def set_enabled(conn, uid, enabled, now):
         pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
         defaults={**DEFAULT,**(json.loads(pref[0]) if pref else {})}
         opts=sample_board.options(conn,uid,defaults)
-        for item in sample_board.board(conn,uid,opts)['items'][:LIMIT]:
-            watch(conn,uid,item['item_id'],True)
+        for page in range(1,(LIMIT+sample_board.PAGE_SIZE-1)//sample_board.PAGE_SIZE+1):
+            for item in sample_board.board(conn,uid,opts,page)['items']:
+                watch(conn,uid,item['item_id'],True,automatic=True,now=now)
     conn.execute("""INSERT INTO heat_tracking VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE
         SET enabled=excluded.enabled, changed=excluded.changed WHERE enabled!=excluded.enabled""",
         (uid,int(enabled),now))
@@ -93,21 +144,50 @@ def set_enabled(conn, uid, enabled, now):
 def watched(conn, uid):
     return [row[0] for row in conn.execute('SELECT item FROM heat_entities WHERE uid=? AND watched=1 ORDER BY item',(uid,))]
 
-def watch(conn, uid, key, selected):
+def watch_priority(conn, uid, key, now):
+    # 只使用本地真实快照，缺七天基准时按累计热度比较，ID 保证同分结果稳定。
+    entity=conn.execute('SELECT available FROM heat_entities WHERE uid=? AND item=?',(uid,key)).fetchone()
+    samples=conn.execute('SELECT * FROM heat_samples WHERE uid=? AND item=? AND at>=? ORDER BY at',
+                         (uid,key,now-9*DAY)).fetchall()
+    changes=values(samples,7,now) if samples and entity[0] else {}
+    product=conn.execute('SELECT body FROM products WHERE uid=? AND item=?',(uid,key)).fetchone()
+    counts=json.loads(product[0]) if product else {}
+    if samples:
+        counts.update({metric:samples[-1][metric] for metric in HEAT_METRICS if samples[-1][metric] is not None})
+    return (entity[0],*(changes.get(metric,{}).get('delta',0) for metric in HEAT_METRICS),
+            *(exact(counts.get(metric)) if exact(counts.get(metric)) is not None else -1 for metric in HEAT_METRICS),key)
+
+
+def watch(conn, uid, key, selected, automatic=False, now=None):
     if type(selected) is not bool or not isinstance(key,str) or not ITEM.fullmatch(key):
         raise ValueError('请选择有效的观察商品')
+    if not conn.in_transaction:
+        conn.execute('BEGIN IMMEDIATE')
+    now=int(time.time()) if now is None else now
     if selected:
+        excluded=conn.execute('SELECT 1 FROM heat_watch_exclusions WHERE uid=? AND item=?',(uid,key)).fetchone()
+        if automatic and excluded:
+            return False
         if not conn.execute('SELECT 1 FROM heat_entities WHERE uid=? AND item=?',(uid,key)).fetchone():
-            row = conn.execute('SELECT body FROM products WHERE uid=? AND item=?',(uid,key)).fetchone()
+            row = conn.execute('SELECT body,imported FROM products WHERE uid=? AND item=?',(uid,key)).fetchone()
             item = json.loads(row[0]) if row else {}
-            if not file_evidence(item) or not item.get('title'):
+            # 分享导入代表用户明确关注，可先观察；参与升温仍须通过网盘交付核验。
+            if not item.get('title') or not (file_evidence(item) or (row and row[1])):
+                if automatic:
+                    return False
                 raise ValueError('请选择已识别的虚拟商品')
             conn.execute('INSERT INTO heat_entities(uid,item,title,seller,seller_id,category) VALUES(?,?,?,?,?,?)',
                          (uid,key,item['title'][:280],item.get('seller'),item.get('seller_id'),item.get('category')))
         keys = watched(conn,uid)
         if key not in keys and len(keys)>=LIMIT:
-            raise ValueError('重点复查已满 10 件，请先移出一件')
+            weakest=min(keys,key=lambda candidate:watch_priority(conn,uid,candidate,now))
+            conn.execute('UPDATE heat_entities SET watched=0 WHERE uid=? AND item=?',(uid,weakest))
+            conn.execute('INSERT OR REPLACE INTO heat_watch_exclusions VALUES(?,?,?,?)',(uid,weakest,'evicted',now))
+        conn.execute('DELETE FROM heat_watch_exclusions WHERE uid=? AND item=?',(uid,key))
+    else:
+        conn.execute('INSERT OR REPLACE INTO heat_watch_exclusions VALUES(?,?,?,?)',(uid,key,'manual',now))
     conn.execute('UPDATE heat_entities SET watched=? WHERE uid=? AND item=?',(int(selected),uid,key))
+    return True
 
 
 def due(conn, now):
@@ -117,7 +197,10 @@ def due(conn, now):
     at = now.replace(minute=0, second=0, microsecond=0)
     slot = 'heat '+at.strftime('%Y-%m-%d %H:%M')
     return [(row[0],slot) for row in conn.execute("""SELECT uid FROM heat_tracking t WHERE enabled=1 AND changed<=?
-        AND EXISTS(SELECT 1 FROM heat_entities e WHERE e.uid=t.uid AND e.watched=1)
+        AND (EXISTS(SELECT 1 FROM collection_history h WHERE h.uid=t.uid)
+             OR EXISTS(SELECT 1 FROM products p WHERE p.uid=t.uid AND p.imported=1)
+            )
+        AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.uid=t.uid AND j.kind='review_heat' AND j.state IN ('queued','running'))
         AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.uid=t.uid AND j.slot=?)""",(int(at.timestamp()),slot))]
 
 def values(samples, days, now):
@@ -126,31 +209,42 @@ def values(samples, days, now):
     target = at-days*DAY
     result = {}
     for metric in HEAT_METRICS:
-        previous = min((r for r in samples if r[metric] is not None and abs(r['at']-target)<=TOLERANCE),
+        previous = min((r for r in samples if r[metric] is not None and abs(r['at']-target)<=TOLERANCE and r['at']<at),
                        key=lambda r: (abs(r['at']-target),-r['at']), default=None)
+        if previous is None:
+            # 窗口内已有两次真实读数即可比较，新导入使用首次有效值并返回实际起止时间。
+            previous = next((r for r in samples if r[metric] is not None and target<=r['at']<at),None)
         if latest[metric] is not None and now-at<=FRESH and previous is not None:
             result[metric] = {'delta':latest[metric]-previous[metric],'from':previous['at'],'to':at}
     return result
 
 def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
     entities = conn.execute("""SELECT e.*,coalesce(m.price,json_extract(p.body,'$.price')) AS price,
-        coalesce(m.evidence,json_extract(p.body,'$.description')) AS evidence,p.item AS stored,p.body AS detail FROM heat_entities e
+        coalesce(m.evidence,json_extract(p.body,'$.description')) AS evidence,p.item AS stored,p.body AS detail,p.imported,
+        CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at,h.item AS historical FROM heat_entities e
         LEFT JOIN heat_materials m ON m.uid=e.uid AND m.item=e.item
-        LEFT JOIN products p ON p.uid=e.uid AND p.item=e.item WHERE e.uid=? AND (watched=1 OR
-        (available=1 AND EXISTS(SELECT 1 FROM heat_samples s WHERE s.uid=e.uid AND s.item=e.item AND s.at>=?)))""",
-        (uid,now-FRESH)).fetchall()
+        LEFT JOIN products p ON p.uid=e.uid AND p.item=e.item
+        LEFT JOIN collection_history h ON h.uid=e.uid AND h.item=e.item WHERE e.uid=?""",(uid,)).fetchall()
+    # 早期导入或无热度的归档可能还没有观测实体，按用户和商品补齐展示行。
+    entities.extend(conn.execute("""SELECT p.item,json_extract(p.body,'$.title') AS title,
+        json_extract(p.body,'$.seller') AS seller,json_extract(p.body,'$.seller_id') AS seller_id,
+        json_extract(p.body,'$.category') AS category,json_extract(p.body,'$.price') AS price,
+        json_extract(h.body,'$.file_evidence') AS evidence,1 AS available,p.item AS stored,p.body AS detail,
+        p.imported,p.collected_at,h.item AS historical FROM products p LEFT JOIN collection_history h ON p.uid=h.uid AND p.item=h.item
+        WHERE p.uid=? AND (p.imported=1 OR h.item IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM heat_entities e WHERE e.uid=p.uid AND e.item=p.item)""",(uid,)))
     by_item = defaultdict(list)
     for row in conn.execute('SELECT * FROM heat_samples WHERE uid=? AND at>=? ORDER BY at',(uid,now-9*DAY)):
         by_item[row['item']].append(row)
-    opts=dict(minimum=lower,maximum=upper,sort=metric)
-    eligible=set()
-    for entity in entities:
-        if entity['available'] and entity['detail']:
-            detail=json.loads(entity['detail'])
-            if exact(detail.get(metric)) is not None and sample_board.eligible_evidence(detail,opts):
-                eligible.add(entity['item'])
+    eligible={e['item'] for e in entities if e['historical']}
+    visible=eligible.union(e['item'] for e in entities if e['imported'])
+    progress = {row['item']:dict(row) for row in conn.execute('''SELECT a.item,a.at AS attempted,
+        a.state AS result,r.at AS recorded FROM heat_attempts a LEFT JOIN heat_reviewed r USING(uid,item)
+        WHERE a.uid=?''',(uid,)) if row['item'] in visible}
     windows = {}
+    history_ids = {}
     rising_windows = {}
+    window_counts = {}
     materials = []
     for days in WINDOWS:
         rows = []
@@ -163,20 +257,31 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
                 materials.append((e, change))
             if change.get('want_count',{}).get('delta',0)>0 and e['seller_id'] and e['category']:
                 sellers[e['category']].add(e['seller_id'])
+            # 首次入库时间独立于指标观测时间，后续复查只推进后者。
+            detail=json.loads(e['detail']) if e['detail'] else {}
+            metadata={key:detail[key] for key in ('images','url','seller_url') if key in detail}
             rows.append(dict(item=e['item'],title=e['title'],seller=e['seller'],category=e['category'],
-                             at=latest['at'] if latest else None,samples=len(samples),available=bool(e['available']),
-                             change=change,counts={k:latest[k] for k in HEAT_METRICS} if latest else {}))
+                             price=e['price'],file_evidence=file_evidence(detail) if e['imported'] else e['evidence'],**metadata,
+                             collected_at=e['collected_at'],at=latest['at'] if latest else detail.get('detail_checked_at'),samples=len(samples),available=bool(e['available']),
+                             change=change,counts={k:latest[k] for k in HEAT_METRICS} if latest else
+                             {k:exact(detail.get(k)) for k in HEAT_METRICS} if e['imported'] else {}))
         def order(row):
-            return tuple((k not in row['change'],-row['change'].get(k,{}).get('delta',0))
+            return tuple(change_order(row['change'].get(k),days)
                          for k in HEAT_METRICS)+(-(row['at'] or 0),row['item'])
         rows.sort(key=order)
-        watch_ids = set(watched(conn,uid))
-        windows[str(days)] = [dict(r,rising_sellers=len(sellers[r['category']])) for i,r in enumerate(rows)
-                              if i<50 or r['item'] in watch_ids]
-        rising=[row for row in rows if row['item'] in eligible and row['change'].get(metric,{}).get('delta',0)>0]
-        rising.sort(key=lambda row:-row['change'][metric]['delta'])
-        rising_windows[str(days)]=[dict(row,rising_sellers=len(sellers[row['category']])) for row in rising[:50]]
+        windows[str(days)] = [dict(r,rising_sellers=len(sellers[r['category']])) for r in rows]
+        historical=[row for row in rows if row['item'] in visible]
+        historical.sort(key=lambda row:change_order(row['change'].get(metric),days))
+        history_ids[str(days)]=[row['item'] for row in historical]
+        # 老版本页面仍消费正增长列表，新版用 ID 引用共享快照。
+        rising_windows[str(days)]=[dict(row,rising_sellers=len(sellers[row['category']])) for row in historical
+                                  if row['item'] in eligible and row['change'].get(metric,{}).get('delta',0)>0]
+        window_counts[str(days)]=dict(total=len(historical),comparable=sum(metric in row['change'] for row in historical),
+                                     rising=sum(row['change'].get(metric,{}).get('delta',0)>0 for row in historical))
     cfg = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
-    last = conn.execute("SELECT state,message,created FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
-    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),windows=windows,rising_windows=rising_windows,metric=metric,directions=directions.board(materials,lower,upper),
+    last = conn.execute("SELECT state,message,created,json_extract(args,'$.pause_requested') AS pause_requested FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
+    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),watch_limit=LIMIT,windows=windows,history_ids=history_ids,rising_windows=rising_windows,window_counts=window_counts,metric=metric,directions=directions.board(materials,lower,upper),
+                review_count=conn.execute("""SELECT count(*) FROM (SELECT item FROM collection_history WHERE uid=?
+                    UNION SELECT item FROM products WHERE uid=?1 AND imported=1)""",(uid,)).fetchone()[0],
+                progress=progress, pending=sum(r['result']!='complete' for r in progress.values()),
                 review=dict(last) if last is not None else None)

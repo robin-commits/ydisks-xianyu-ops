@@ -9,6 +9,7 @@ import { getHealth } from '../features/system/api';
 import { useLatestRelease } from '../features/system/releaseCheck';
 import type { BuildInfo } from '../features/system/types';
 import type { ChatDeepLink } from '../router/routes';
+import { useCurrentAccount } from './useCurrentAccount';
 
 // DeliveryRuleTarget 描述商品页跳转到自动化规则页时需要携带的目标信息。
 export interface DeliveryRuleTarget {
@@ -139,6 +140,8 @@ export const AppContent: React.FC<AppContentProps> = ({
   onNavigateToItems,
   onOpenChat,
 }) => {
+  // currentAccount 在商品、规则与选品之间持久共享选择，并向定时采集提供当前账号。
+  const currentAccount = useCurrentAccount();
   // handleConfigureDelivery 将商品页面对象转换成路由壳使用的最小联动载荷。
   const handleConfigureDelivery = (item /* item 表示用户选择的商品。 */: Item) => {
     onConfigureDelivery({
@@ -150,6 +153,7 @@ export const AppContent: React.FC<AppContentProps> = ({
 
   // renderPage 根据当前页面标识选择唯一的业务页面组件。
   const renderPage = () => {
+    if (!currentAccount.ready && ['selection', 'items', 'rules'].includes(activeTab)) return <PageLoading />;
     switch (activeTab) {
       case 'dashboard': return <Dashboard />;
       case 'accounts': return <AccountList accountEditModal={AccountEditModal} onOpenChat={onOpenChat} />;
@@ -157,9 +161,11 @@ export const AppContent: React.FC<AppContentProps> = ({
       case 'orders': return <OrderList />;
       case 'sales': return <SalesStats />;
       case 'cards': return <CardList libraryImageChooser={LibraryImageChooser} />;
-      case 'selection': return <Selection />;
-      case 'items': return <ItemList onConfigureDelivery={handleConfigureDelivery} publishSpecsEditor={PublishSpecsEditor} publishImagesEditor={PublishImagesEditor} itemAISettingsModal={ItemAISettingsModal} itemStockModal={ItemStockModal} libraryImagePicker={LibraryImagePicker} />;
+      case 'selection': return <Selection initialAccountId={currentAccount.account} onAccountChange={currentAccount.select} />;
+      case 'items': return <ItemList initialAccountId={currentAccount.account} onAccountChange={currentAccount.select} onConfigureDelivery={handleConfigureDelivery} publishSpecsEditor={PublishSpecsEditor} publishImagesEditor={PublishImagesEditor} itemAISettingsModal={ItemAISettingsModal} itemStockModal={ItemStockModal} libraryImagePicker={LibraryImagePicker} />;
       case 'rules': return <Rules
+        initialAccountId={currentAccount.account}
+        onAccountChange={currentAccount.select}
         initialDeliveryTarget={deliveryRuleTarget}
         onDeliveryTargetHandled={onDeliveryTargetHandled}
         auditPanel={AutomationAuditPanel}
@@ -177,9 +183,12 @@ export const AppContent: React.FC<AppContentProps> = ({
   };
 
   return (
+    <>
+    {currentAccount.error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{currentAccount.error}<button className="ml-3 underline" onClick={currentAccount.retry}>重试账号设置</button></p>}
     <Suspense fallback={<PageLoading />}>
       {renderPage()}
     </Suspense>
+    </>
   );
 };
 

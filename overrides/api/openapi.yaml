@@ -2070,6 +2070,60 @@ paths:
         '500':
           description: 统一错误响应
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
+  "/api/v1/delivery-templates/baidu-resources":
+    post:
+      operationId: manageBaiduDeliveryResource
+      summary: 浏览或绑定当前管理员的网盘发货资源
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, path]
+              properties:
+                action: {type: string, enum: [list, bind]}
+                path: {type: string}
+                id: {type: string}
+                page: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: 目录页或验证过的发货资源标识
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: {type: string}
+                  more: {type: boolean}
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, id, folder]
+                      properties:
+                        name: {type: string}
+                        id: {type: string}
+                        folder: {type: boolean}
+        '400':
+          description: 统一错误响应
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
+        '401':
+          description: 统一错误响应
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
+        '403':
+          description: 统一错误响应
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
+        '409':
+          description: 统一错误响应
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
+        '415':
+          description: 统一错误响应
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
+        '503':
+          description: 统一错误响应
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}
   "/api/v1/delivery-templates/{template_id}":
     get:
       operationId: getApiV1DeliveryTemplatesBytemplate_id
@@ -4071,7 +4125,20 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [action], properties: {action: {type: string}}, additionalProperties: true}
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string}
+                account:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: 当前用户选择的采集或详情读取账号，省略时使用已保存选择
+                rotation:
+                  type: boolean
+                  description: account_rotation 操作的轮询开关
+              additionalProperties: true
       responses:
         '200':
           description: 选品结果

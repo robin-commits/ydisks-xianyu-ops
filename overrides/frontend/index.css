@@ -778,7 +778,7 @@ body {
   min-width: 0;
   gap: 0.625rem;
 }
-.item-management-account select { flex: 1; }
+.item-management-account select { flex: 1; min-width: 6rem; }
 @container item-management (min-width: 28rem) {
   .item-management-header {
     grid-template-columns: auto minmax(0, 1fr);

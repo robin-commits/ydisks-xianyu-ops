@@ -30,11 +30,12 @@ jobs:
           cd "$RUNNER_TEMP/src/frontend"
           npm ci
           python3 -m unittest discover -s "$RUNNER_TEMP/src/packaging/selection"
-          npm test -- app/features/selection app/features/rules app/shell/MobileNav.test.tsx
+          npm test -- app/features/selection app/features/rules app/features/chat/useChatItemPicker.test.tsx app/shell/MobileNav.test.tsx app/shell/useCurrentAccount.test.tsx
           npm run typecheck
           npm run build
           cd "$RUNNER_TEMP/src"
           go run ./tools/docscheck
+          go test ./internal/application/selectionread ./internal/adapter ./internal/db -run "SelectionBrowserSession|AccountPlanAndPinnedReads|InvalidAccountNeverLoadsSession|ExecuteBrowserStateBoundary"
           cd "$GITHUB_WORKSPACE"
           bash release/linux/build.sh "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
       - name: Verify the downloadable archive on a fresh Ubuntu host
@@ -52,7 +53,7 @@ jobs:
             sudo systemd-run --quiet --wait --pipe --collect --uid=ydisks-xianyu-helper \
               --working-directory=/opt/ydisks-xianyu-helper --property=PrivateTmp=yes \
               /usr/bin/python3 -I -B selection/cli_read.py > "$RUNNER_TEMP/browser-result.json"
-          python3 -c 'import json,sys; result=json.load(open(sys.argv[1])); assert result == {"account":"fixture","payload":{"rows":[],"stopped":None}}, result' "$RUNNER_TEMP/browser-result.json"
+          python3 -c 'import json,sys; result=json.load(open(sys.argv[1])); result.pop("_storage_state",None); assert result == {"account":"fixture","payload":{"rows":[],"stopped":None}}' "$RUNNER_TEMP/browser-result.json"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-package
@@ -78,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create v1.1.0-ops.59 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'Ydisks · 采集历史与重点复查' \
-            --notes '采集仅保存符合价格与网盘发货条件的商品。历史采集按商品展示最近实际观测，近期升温比较真实净增。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
+          gh release create v1.1.0-ops.98 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'Ydisks · 多账号轮询与主动选品' \
+            --notes '采集轮换使用已绑定的账号，从卖家主页、关联商品和首页发现明确通过百度网盘交付的虚拟商品。采集热度榜只显示本轮新增。Ubuntu 24.04 x86_64 全新安装请下载安装包与 SHA256SUMS，按仓库安装说明操作。' \
             ydisks-linux-amd64.tar.gz SHA256SUMS

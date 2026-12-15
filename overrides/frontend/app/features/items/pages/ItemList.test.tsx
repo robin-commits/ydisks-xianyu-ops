@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { afterEach,beforeEach,describe,expect,test,vi } from 'vitest';
-import { getAccountOrder } from '../../accounts/accountOrder';
+import { getAccountOrder } from '../../../../shared/accounts/accountOrder';
 import type { Item } from '../api';
 
 // itemListMocks 保存商品列表页面使用的 API 和 Hook 替身。
@@ -64,8 +64,8 @@ vi.mock('../itemActions', /* itemActionsMockFactory 提供关闭状态的商品�
 vi.mock('../components/BatchPhaseIndicator', /* batchIndicatorMockFactory 隐藏本用例无关的批量阶段组件。 */ () => ({ BatchPhaseIndicator: /* BatchPhaseIndicatorMock 不渲染批量阶段。 */ () => null }));
 vi.mock('../components/ManualLocationPicker', /* locationPickerMockFactory 隐藏本用例无关的地点弹窗。 */ () => ({ ManualLocationPicker: /* ManualLocationPickerMock 不渲染地点弹窗。 */ () => null }));
 
-vi.mock('../../accounts/accountOrder', /* 使用真实排序函数及可控的偏好读取。 */ async importOriginal => ({
-  ...await importOriginal<typeof import('../../accounts/accountOrder')>(),
+vi.mock('../../../../shared/accounts/accountOrder', /* 使用真实排序函数及可控的偏好读取。 */ async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../shared/accounts/accountOrder')>(),
   getAccountOrder: vi.fn().mockResolvedValue([]),
 }));
 
@@ -87,6 +87,27 @@ describe('ItemList 商品级 AI 入口', /* itemListAISuite 验证列表摘要�
   });
 
   afterEach(/* itemListCleanup 清理页面 DOM。 */ () => cleanup());
+
+  test('优先恢复会话中的商品账号，并将手动切换回传应用壳', /* 验证恢复账号不会被排序首位覆盖。 */ async () => {
+    itemListMocks.getAccountDetails.mockResolvedValue([{ id: 'account-1' }, { id: 'account-2' }]);
+    // onAccountChange 收集商品页确认后的账号，供规则页继承。
+    const onAccountChange = vi.fn();
+    render(<ItemList initialAccountId="account-2" onAccountChange={onAccountChange} onConfigureDelivery={vi.fn()} />);
+    await waitFor(/* 等待账号摘要加载后同步默认选择。 */ () => expect(onAccountChange).toHaveBeenLastCalledWith('account-2'));
+    // account 是商品页当前账号选择器。
+    const account = screen.getByRole<HTMLSelectElement>('combobox', { name: '当前账号' });
+    expect(account.value).toBe('account-2');
+    fireEvent.change(account, { target: { value: 'account-1' } });
+    await waitFor(/* 等待手动选择回传至应用壳。 */ () => expect(onAccountChange).toHaveBeenLastCalledWith('account-1'));
+  });
+
+  test('会话中的账号已删除时回退到排序首位', /* 验证继承账号失效后的可用默认值。 */ async () => {
+    // onAccountChange 只允许回传当前账号列表中存在的账号。
+    const onAccountChange = vi.fn();
+    render(<ItemList initialAccountId="removed-account" onAccountChange={onAccountChange} onConfigureDelivery={vi.fn()} />);
+    await waitFor(/* 等待首屏账号校验完成。 */ () => expect(onAccountChange).toHaveBeenLastCalledWith('account-1'));
+    expect(onAccountChange).not.toHaveBeenCalledWith('removed-account');
+  });
 
   test('列表不逐商品读取，点击 Bot 入口后才加载并更新卡片状态', /* lazyItemAISettingsCase 验证按需请求边界。 */ async () => {
     render(<ItemList onConfigureDelivery={vi.fn()} itemAISettingsModal={ItemAISettingsModal} />);
@@ -117,12 +138,23 @@ describe('ItemList 商品级 AI 入口', /* itemListAISuite 验证列表摘要�
     // account 是商品同步和列表共用的账号选择器。
     const account = screen.getByRole<HTMLSelectElement>('combobox', { name: '当前账号' });
     expect(account.value).toBe('account-2');
+    expect(Array.from(account.options, option => option.text)).toEqual(['账号二', '账号一']);
     expect(itemListMocks.getItems).toHaveBeenCalledExactlyOnceWith('account-2', {signal: expect.any(AbortSignal)});
     expect(screen.queryByLabelText('按账号筛选商品列表')).toBeNull();
     fireEvent.change(account, { target: { value: 'account-1' } });
     await screen.findByText('测试商品');
     expect(screen.queryByText('第二个账号商品')).toBeNull();
     expect(itemListMocks.getItems).toHaveBeenLastCalledWith('account-1', {signal: expect.any(AbortSignal)});
+  });
+
+  test('账号选择器隐藏昵称末尾的平台数字编号', /* 确认账号编号不进入用户可见名称。 */ async () => {
+    itemListMocks.getAccountDetails.mockResolvedValue([
+      { id: 'account-1', enabled: true, auto_confirm: false, nickname: '方 · 220861' },
+    ]);
+    render(<ItemList onConfigureDelivery={vi.fn()} />);
+    const account = await screen.findByRole<HTMLSelectElement>('combobox', { name: '当前账号' });
+    await waitFor(() => expect(Array.from(account.options, option => option.text)).toEqual(['方']));
+    expect(account.textContent).not.toContain('220861');
   });
 
   test('切换账号时取消旧列表，旧账号延迟返回不能覆盖当前结果', async () => {

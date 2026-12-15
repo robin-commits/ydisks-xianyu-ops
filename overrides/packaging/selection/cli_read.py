@@ -1,4 +1,4 @@
-"""使用 goofish-cli 的商品详情命令。会话仅用于本次普通浏览器上下文。"""
+"""使用 goofish-cli 的商品详情命令。按账号恢复和保存成功读取后的浏览器会话。"""
 import asyncio
 import json
 import os
@@ -15,8 +15,8 @@ from goofish_cli.commands.item import view
 from goofish_cli.core.errors import AuthRequiredError, BlockedError, GoofishError, RiskControlError, RateLimitedError
 from playwright.async_api import async_playwright, TimeoutError as BrowserTimeout
 sys.path.append(str(Path(__file__).resolve().parent))
-from market import product, PlatformStop
-from sample_board import cards_from_links
+from market import product, PlatformStop, fill_detail_metrics
+from sample_board import cards_from_links, MAX_LEADS
 
 DENIED = re.compile("请使用正常浏览器访问闲鱼|非法访问|异常访问|安全验证|验证码校验")
 
@@ -55,7 +55,7 @@ async def read_one(operation, timeout):
 async def detail_batch(ids, results, spaced=False):
     for pos,item_id in enumerate(ids):
         if spaced and pos:
-            await asyncio.sleep(5)
+            await asyncio.sleep(3)
         raw = await read_one(view._run(item_id), 35)
         if raw is not None:
             try:
@@ -75,9 +75,71 @@ async def read_batch(job):
     return dict(rows=rows, stopped=stopped)
 
 
+def scoped_storage_state(state):
+    """只保留闲鱼及其登录域的状态，限制单账号存储大小。"""
+    if not isinstance(state, dict) or len(json.dumps(state).encode()) > 1024 * 1024:
+        return None
+    cookies, origins = state.get('cookies'), state.get('origins')
+    if not isinstance(cookies, list) or not isinstance(origins, list) or len(cookies) > 512 or len(origins) > 32:
+        return None
+    def allowed(host):
+        return any(host == domain or host.endswith('.' + domain) for domain in ('goofish.com', 'taobao.com'))
+    if any(not isinstance(row, dict) for row in cookies + origins):
+        return None
+    return dict(cookies=[row for row in cookies if allowed(str(row.get('domain', '')).lstrip('.'))],
+                origins=[row for row in origins if urlsplit(row.get('origin', '')).scheme == 'https'
+                         and allowed(urlsplit(row.get('origin', '')).hostname or '')])
+
+
+async def linked_cards(open_page,seed):
+    """只看已渲染的闲鱼商品链接，不翻页，不执行搜索。"""
+    if not re.fullmatch('[0-9]{6,24}',seed['item']) or not re.fullmatch('[0-9]{1,24}',seed['seller']):
+        raise ValueError('来源无效')
+    cards=[]
+    for origin,path in [('seller','personal?userId='+seed['seller']),('related','item?id='+seed['item'])]:
+        await asyncio.sleep(3)
+        async with open_page() as page:
+            response=await page.goto('https://www.goofish.com/'+path,wait_until='domcontentloaded')
+            if response and response.status in (401,403,429):
+                raise PlatformStop({401:'LOGIN_REQUIRED',403:'PLATFORM_ACCESS_DENIED',429:'RATE_LIMITED'}[response.status])
+            if response and response.status>=400:
+                continue
+            links=page.locator('a[href*="/item?"],a[href^="item?"]')
+            try:
+                await links.first.wait_for(state='attached',timeout=8000)
+            except BrowserTimeout:
+                pass
+            url=urlsplit(page.url)
+            if '/login' in url.path or url.hostname!='www.goofish.com':
+                raise PlatformStop('LOGIN_REQUIRED')
+            if url.path.rstrip('/')!='/'+path.split('?')[0]:
+                continue
+            raw=await links.evaluate_all("""nodes => nodes.slice(0,60).map(a=>({url:a.href,text:a.innerText,
+                alt:a.querySelector('img')?.alt||''}))""")
+            cards.extend(dict(c,origin=origin) for c in cards_from_links(raw) if c['item_id']!=seed['item'])
+    return cards
+
+
+async def expand_cards(open_page, home, explore):
+    """同一浏览器按顺序读取有限个已核验入口。首页和多个入口命中相同商品只保留一次。"""
+    seeds = explore if isinstance(explore, list) else [explore]
+    if not 1 <= len(seeds) <= MAX_LEADS or len({r['seller'] for r in seeds}) != len(seeds):
+        raise ValueError('卖家入口无效')
+    seen = {c['item_id'] for c in home}
+    for seed in seeds:
+        for card in await linked_cards(open_page, seed):
+            if card['item_id'] in seen:
+                continue
+            home.append(dict(card, lead=seed['seller']))
+            seen.add(card['item_id'])
+
+
 async def read(job):
     if job.get('mode') not in ('item', 'detail_batch','recommendations'):
         raise ValueError('仅支持商品详情')
+    job.pop('_storage_state', None)
+    saved_state = scoped_storage_state(job.pop('storage_state', None))
+    complete = True
     parts = [part.strip().partition("=") for part in job.pop("cookie").split(";")]
     cookies = [dict(name=name, value=value, domain=".goofish.com", path="/", secure=True)
                for name, equals, value in parts if equals and name]
@@ -87,17 +149,21 @@ async def read(job):
             raise RuntimeError("缺少有界面 Chromium")
         browser = await playwright.chromium.launch(executable_path=str(bins[0].resolve()), headless=False)
         try:
-            context = await browser.new_context()
-            await context.add_cookies(cookies)
+            context = await browser.new_context(storage_state=saved_state) if saved_state else await browser.new_context()
+            if not saved_state:
+                await context.add_cookies(cookies)
 
             @asynccontextmanager
             async def goofish_page():
+                nonlocal complete
                 page = await context.new_page()
                 page.set_default_navigation_timeout(18000)
                 try:
                     yield page
                 finally:
                     primary = sys.exc_info()[1]
+                    if primary:
+                        complete = False
                     try:
                         try:
                             text = await page.locator("body").inner_text(timeout=1500)
@@ -111,6 +177,11 @@ async def read(job):
                     finally:
                         await page.close()
 
+            # 保留 CLI 的正常读取与停止行为，仅在归一化时利用同一商品响应补齐缺项。
+            original_result=view._view_result
+            def with_metrics(raw,item_id):
+                return fill_detail_metrics(original_result(raw,item_id),raw,item_id)
+            view._view_result=with_metrics
             view.goofish_page = goofish_page
             if job["mode"] == 'recommendations':
                 # 仅读取首页已渲染的商品链接，不翻页、不触发关键词搜索。
@@ -126,11 +197,26 @@ async def read(job):
                             raise PlatformStop('LOGIN_REQUIRED')
                     raw=await links.evaluate_all("""nodes => nodes.map(a=>({url:a.href,text:a.innerText,
                         alt:a.querySelector('img')?.alt||''}))""")
-                    return dict(rows=cards_from_links(raw),stopped=None)
-            if job["mode"] == 'detail_batch':
-                return await read_batch(job)
-            return await view._run(job["item"])
+                    result = dict(rows=cards_from_links(raw),stopped=None)
+                if job.get('explore'):
+                    await expand_cards(goofish_page, result['rows'], job['explore'])
+            elif job["mode"] == 'detail_batch':
+                result = await read_batch(job)
+                complete = complete and not result['stopped'] and len(result['rows']) == len(job['ids'])
+            else:
+                result = await view._run(job["item"])
+            if complete and result is not None:
+                try:
+                    state = scoped_storage_state(await context.storage_state(indexed_db=True))
+                    if state is not None:
+                        job['_storage_state'] = state
+                except Exception:
+                    # 状态导出失败不影响已成功读取的商品，也不覆盖上次会话。
+                    pass
+            return result
         finally:
+            if 'original_result' in locals():
+                view._view_result=original_result
             await browser.close()
 
 
@@ -158,7 +244,7 @@ def main():
     except Exception:
         error = "reader"
     else:
-        print(json.dumps({"account": job["account"], "payload": result}, ensure_ascii=False))
+        print(json.dumps({"account": job["account"], "payload": result, "_storage_state": job.pop("_storage_state", None)}, ensure_ascii=False))
         return 0
     print(json.dumps({"error": error}))
     return 1

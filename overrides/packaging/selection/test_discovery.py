@@ -46,7 +46,7 @@ class SourceTests(unittest.TestCase):
                             want_count=wants,collect_count=None,browse_count=views)
             with service.db() as db:
                 service.save_board(db,1,dict(sort='want_count',captured=123,query='旧词'),[
-                    row('100001','0.50','度盘秒发',5,14),row('100002','5','网盘发货',7,8),
+                    row('100001','0.50','度盘秒发',5,14),row('100002','5','百度网盘发货',7,8),
                     row('100003','0.49','网盘发货',900,900),row('100004','3','自动发货',999,999)])
                 board=service.state(db,1)
                 self.assertEqual([r['item_id'] for r in board['ranked']],['100002','100001'])

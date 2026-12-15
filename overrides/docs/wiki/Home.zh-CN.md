@@ -7,6 +7,8 @@
 
 ## 推荐上线路径
 
+桌面导航顺序为仪表盘、账号管理、在线聊天、销售统计、选品推荐、商品列表、发货模板、自动化规则、本地资源库、卡密库存、订单管理、通知设置、API 管理、系统与AI、运行日志。系统与AI、运行日志仅管理员可见。
+
 1. 选择部署方式：Docker Compose、Linux 安装包、Windows 安装包、macOS 安装包或源码运行。
 2. Docker Compose 设置 `POSTGRES_*`、`DATABASE_URL`、`XIANYU_DATA_KEY` 和
    `XIANYU_ADMIN_PASSWORD`；其他方式启动服务后打开管理页面，在首次初始化页面填写密码。
