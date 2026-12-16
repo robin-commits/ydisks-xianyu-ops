@@ -275,7 +275,7 @@ class SampleTests(unittest.TestCase):
         service.setup()
         service.setup()
         with service.db() as conn:
-            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0],14)
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0],15)
             self.assertEqual(sample.history(conn,1,1)['total'],1)
             self.assertEqual(sample.board(conn,1,market.DEFAULT)['eligible'],0)
             self.assertEqual(conn.execute('SELECT at,first_seen,current FROM collection_history').fetchone()[:],(1700000000,1700000000,0))
@@ -405,7 +405,9 @@ class SampleTests(unittest.TestCase):
                     self.assertEqual(read.call_count,3)
                 with service.db() as conn:
                     self.assertEqual(sample.board(conn,1,market.DEFAULT)['collection_counts'],dict(homepage=8,candidates=8,details=3,ranked=3))
+                    # 下一种失败场景重新使用同一批 ID，同时重置跨轮来源记录。
                     conn.execute('DELETE FROM collection_history')
+                    conn.execute('DELETE FROM selection_origins')
         with patch.object(service,'read_batch',side_effect=[('acct',[item('900001')],None),('acct',[],None)]):
             service.collect_sample(1,market.DEFAULT)
         with service.db() as conn:

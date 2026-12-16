@@ -4,6 +4,7 @@ import heapq
 import math
 import json
 import re
+import resource_match
 from market import DEFAULT, HEAT_METRICS, cloud_delivery_evidence, direct_id, file_evidence, within_price
 
 SCHEMA = """
@@ -24,6 +25,12 @@ CREATE TABLE IF NOT EXISTS sample_collection_counts(
 CREATE TABLE IF NOT EXISTS collection_history(
  uid INTEGER NOT NULL,item TEXT NOT NULL,at INTEGER NOT NULL,body TEXT NOT NULL,first_seen INTEGER NOT NULL,
  current INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(uid,item));
+CREATE TABLE IF NOT EXISTS sample_duplicates(
+ uid INTEGER NOT NULL,item TEXT NOT NULL,original TEXT NOT NULL,seen INTEGER NOT NULL,
+ PRIMARY KEY(uid,item));
+CREATE VIEW IF NOT EXISTS sample_visible_history AS
+ SELECT h.* FROM collection_history h WHERE NOT EXISTS
+ (SELECT 1 FROM sample_duplicates d WHERE d.uid=h.uid AND d.item=h.item);
 CREATE INDEX IF NOT EXISTS collection_history_recent ON collection_history(uid,at DESC,item);
 """
 RECHECK_AFTER = 6 * 3600
@@ -59,14 +66,16 @@ def cards_from_links(links):
 def detail_plan(conn, uid, cards, opts, now):
     # 数据按用户合并。复查负责已保存的商品，未取到详情的卡片下次仍可尝试。
     known = {r[0] for r in conn.execute("""SELECT item FROM collection_history WHERE uid=?1
+        UNION SELECT item FROM selection_origins WHERE uid=?1
         UNION SELECT item FROM products WHERE uid=?1 AND imported=1""", (uid,))}
+    archived = resource_match.inventory(conn, uid, titles_only=True).titles
     rejected = dict(conn.execute("""SELECT item,fingerprint FROM sample_recent
         WHERE uid=? AND checked>?""", (uid, now-RECHECK_AFTER)))
     unique = {card['item_id']: card for card in cards}
     priorities, fingerprints = {}, {}
     stats = dict(homepage=len(unique), archived=0, recent=0, unavailable=0, price=0, delivery=0, missing=0)
     for key, card in unique.items():
-        if key in known:
+        if key in known or resource_match.title_key(card) in archived:
             stats['archived'] += 1
             continue
         fields = [card.get('title'), card.get('price'), opts['minimum'], opts['maximum']]
@@ -76,9 +85,17 @@ def detail_plan(conn, uid, cards, opts, now):
             continue
         outside = bool(card.get('price')) and not within_price(card, opts)
         clue = 0 if cloud_delivery_evidence(card) else 1 if file_evidence(card) else 2
-        priorities[key] = (outside, clue, key)
+        priorities[key] = (outside, clue, -int(card.get("interest") or 0), key)
         fingerprints[key] = fingerprint
-    return sorted(priorities, key=priorities.get), fingerprints, stats
+    # 在各来源分配名额前合并同名卡片，优先价格合适、有交付证据、想要人数多的链接。
+    picked, titles = [], set()
+    for key in sorted(priorities, key=priorities.get):
+        title = resource_match.title_key(unique[key])
+        if title and title in titles:
+            continue
+        titles.add(title)
+        picked.append(key)
+    return picked, fingerprints, stats
 
 
 def diagnostics(conn, uid, seen, now):
@@ -126,6 +143,40 @@ def board_key(item,keys):
                 score+=.09*math.log1p(100*n/(views+100))
     return (-score, *(-n if valid(n) else 1 for n in values),item['item_id'])
 
+def distinct_details(conn, uid, opts, items, *, upgrading=False):
+    """按榜单顺序保留同一资源最好的合格详情，原归档优先于所有新链接。"""
+    index = resource_match.inventory(conn, uid, archives_only=upgrading)
+    keys = [opts['sort'], *(m for m in HEAT_METRICS if m != opts['sort'])]
+    def order(item):
+        return (item.get(keys[0]) is None, board_key(item, keys))
+
+    for item in sorted(items, key=order):
+        original = index.match(item)
+        if not original:
+            index.add(item)
+        yield item, original
+
+
+def reconcile_current(conn, uid, opts):
+    """仅标记升级前本轮的重发链接，保留原始记录、上架关系及观测。"""
+    items = [json.loads(r[0]) for r in conn.execute("""
+        SELECT p.body FROM sample_visible_history h JOIN products p USING(uid,item)
+        WHERE h.uid=? AND h.current=1 ORDER BY p.item""", (uid,))]
+    if not items:
+        return
+    row = conn.execute('SELECT seen FROM sample_status WHERE uid=?', (uid,)).fetchone()
+    seen = row[0] if row else 0
+    duplicates = [(uid, item['item_id'], original, seen)
+                  for item, original in distinct_details(conn, uid, opts, items, upgrading=True)
+                  if original and original != item['item_id']]
+    if duplicates:
+        conn.executemany('INSERT INTO sample_duplicates VALUES(?,?,?,?)', duplicates)
+        result = board(conn, uid, opts)
+        ranked = result['eligible'] - result['missing']
+        for table in ('sample_collection_counts', 'sample_diagnostics'):
+            conn.execute(f'UPDATE {table} SET ranked=? WHERE uid=? AND seen=?', (ranked, uid, seen))
+
+
 def board(conn,uid,opts,page=1,*,ranked_ids=None):
     if type(page) is not int or page<1:
         raise ValueError('页码必须是大于零的整数')
@@ -136,7 +187,7 @@ def board(conn,uid,opts,page=1,*,ranked_ids=None):
     def scored():
         nonlocal eligible,missing
         for row in conn.execute("""SELECT p.body,coalesce(e.available,1) available FROM products p
-                JOIN collection_history h ON h.uid=p.uid AND h.item=p.item
+                JOIN sample_visible_history h ON h.uid=p.uid AND h.item=p.item
                 LEFT JOIN heat_entities e ON e.uid=p.uid AND e.item=p.item WHERE p.uid=? AND h.current=1""",(uid,)):
             item=json.loads(row['body'])
             if not row['available']:
@@ -210,10 +261,11 @@ def prune_history(conn, uid, now):
         return
     # 重点观察和最近七天的新商品优先，之后按七天想要、收藏、浏览增量保留。
     rows=conn.execute("""SELECT h.item,coalesce(e.watched,0),h.first_seen,
-        h.at FROM collection_history h LEFT JOIN heat_entities e ON e.uid=h.uid AND e.item=h.item
+        h.at,d.item FROM collection_history h LEFT JOIN heat_entities e ON e.uid=h.uid AND e.item=h.item
+        LEFT JOIN sample_duplicates d ON d.uid=h.uid AND d.item=h.item
         WHERE h.uid=? AND h.current=0""",(uid,)).fetchall()
     def priority(row):
-        key,watched,first_seen,last_seen=row
+        key,watched,first_seen,last_seen,duplicate=row
         samples=conn.execute("""SELECT at,want_count,collect_count,browse_count FROM heat_samples
             WHERE uid=? AND item=? AND at>=? ORDER BY at""",(uid,key,now-16*86400)).fetchall()
         growth=[]
@@ -223,7 +275,7 @@ def prune_history(conn, uid, now):
             baseline=min((s for s in available if latest and abs(s[0]-(latest[0]-7*86400))<=36*3600 and s[0]<latest[0]),
                          key=lambda s:abs(s[0]-(latest[0]-7*86400)),default=None)
             growth.append(max(0,latest[column]-baseline[column]) if baseline else 0)
-        return (-watched,-int(first_seen>=now-7*86400),*(-value for value in growth),-last_seen,key)
+        return (-watched,int(duplicate is not None),-int(first_seen>=now-7*86400),*(-value for value in growth),-last_seen,key)
     for key,*_ in sorted(rows,key=priority)[HISTORY_LIMIT:]:
         conn.execute('DELETE FROM collection_history WHERE uid=? AND item=?',(uid,key))
         keep=conn.execute("""SELECT 1 FROM products WHERE uid=?1 AND item=?2 AND imported=1
@@ -289,11 +341,11 @@ def migrate(conn):
 def history(conn,uid,page):
     if type(page) is not int or page<1:
         raise ValueError('请选择有效的历史记录页码')
-    total=conn.execute('SELECT count(*) FROM collection_history WHERE uid=? AND current=0',(uid,)).fetchone()[0]
+    total=conn.execute('SELECT count(*) FROM sample_visible_history WHERE uid=? AND current=0',(uid,)).fetchone()[0]
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=min(page,pages)
     rows=conn.execute("""SELECT h.item,h.at,h.body,p.body metadata,
-        CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at FROM collection_history h
+        CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at FROM sample_visible_history h
         LEFT JOIN products p ON p.uid=h.uid AND p.item=h.item WHERE h.uid=? AND h.current=0
         ORDER BY collected_at DESC,h.item LIMIT ? OFFSET ?""",(uid,PAGE_SIZE,(page-1)*PAGE_SIZE))
     items=[]

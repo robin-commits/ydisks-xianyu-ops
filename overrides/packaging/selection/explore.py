@@ -29,7 +29,7 @@ def inventory(conn,uid,opts):
     for r in conn.execute("""SELECT p.item,p.body,p.collected_at,p.imported,h.current,
             coalesce(o.source,case when p.imported then '分享导入' else '既有采集' end) origin,
             i.at ignored
-        FROM products p LEFT JOIN collection_history h USING(uid,item)
+        FROM products p LEFT JOIN sample_visible_history h USING(uid,item)
         LEFT JOIN heat_entities e USING(uid,item) LEFT JOIN selection_origins o USING(uid,item)
         LEFT JOIN selection_ignored i USING(uid,item)
         WHERE p.uid=? AND (h.item IS NOT NULL OR p.imported=1) AND coalesce(e.available,1)=1
@@ -58,7 +58,7 @@ def demand(conn,uid,outcomes):
             and r['paid'] and not r['uncertain'] and r['gross']>r['refunds']]
     familiar=[]
     for r in conn.execute("""SELECT p.item,p.body,p.imported,h.item archived FROM products p
-         LEFT JOIN collection_history h USING(uid,item) WHERE p.uid=?""",(uid,)):
+         LEFT JOIN sample_visible_history h USING(uid,item) WHERE p.uid=?""",(uid,)):
         p=json.loads(r['body'])
         ident=identity(p.get('title',''))
         if r['item'] in paid:
@@ -85,7 +85,10 @@ def feedback(conn, uid, opts, now):
     leads, useful = Counter(), Counter()
     for origin, lead, n, k in conn.execute("""
             SELECT origin,lead,sum(checked),sum(ranked) FROM selection_yields
-            WHERE uid=? AND at BETWEEN ? AND ? AND policy=? GROUP BY origin,lead""",
+            WHERE uid=? AND at BETWEEN ? AND ? AND policy=?
+            AND NOT EXISTS (SELECT 1 FROM sample_duplicates d
+                WHERE d.uid=selection_yields.uid AND d.seen=selection_yields.at)
+            GROUP BY origin,lead""",
             (uid, now-WINDOW, now, policy_key(opts))):
         checked[origin] += n
         hits[origin] += k

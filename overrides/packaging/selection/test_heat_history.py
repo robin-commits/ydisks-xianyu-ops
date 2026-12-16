@@ -684,7 +684,7 @@ class HeatHistoryTests(unittest.TestCase):
         service.setup()
         with service.db() as c:
             self.assertEqual(hist.watched(c,1),['100001'])
-            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],14)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],15)
 
     def test_growth_presentation_uses_only_owned_cached_metadata(self):
         now=self.now

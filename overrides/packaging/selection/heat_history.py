@@ -224,13 +224,13 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
         CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at,h.item AS historical FROM heat_entities e
         LEFT JOIN heat_materials m ON m.uid=e.uid AND m.item=e.item
         LEFT JOIN products p ON p.uid=e.uid AND p.item=e.item
-        LEFT JOIN collection_history h ON h.uid=e.uid AND h.item=e.item WHERE e.uid=?""",(uid,)).fetchall()
+        LEFT JOIN sample_visible_history h ON h.uid=e.uid AND h.item=e.item WHERE e.uid=?""",(uid,)).fetchall()
     # 早期导入或无热度的归档可能还没有观测实体，按用户和商品补齐展示行。
     entities.extend(conn.execute("""SELECT p.item,json_extract(p.body,'$.title') AS title,
         json_extract(p.body,'$.seller') AS seller,json_extract(p.body,'$.seller_id') AS seller_id,
         json_extract(p.body,'$.category') AS category,json_extract(p.body,'$.price') AS price,
         json_extract(h.body,'$.file_evidence') AS evidence,1 AS available,p.item AS stored,p.body AS detail,
-        p.imported,p.collected_at,h.item AS historical FROM products p LEFT JOIN collection_history h ON p.uid=h.uid AND p.item=h.item
+        p.imported,p.collected_at,h.item AS historical FROM products p LEFT JOIN sample_visible_history h ON p.uid=h.uid AND p.item=h.item
         WHERE p.uid=? AND (p.imported=1 OR h.item IS NOT NULL)
           AND NOT EXISTS(SELECT 1 FROM heat_entities e WHERE e.uid=p.uid AND e.item=p.item)""",(uid,)))
     by_item = defaultdict(list)
@@ -281,7 +281,7 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
     cfg = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
     last = conn.execute("SELECT state,message,created,json_extract(args,'$.pause_requested') AS pause_requested FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
     return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),watch_limit=LIMIT,windows=windows,history_ids=history_ids,rising_windows=rising_windows,window_counts=window_counts,metric=metric,directions=directions.board(materials,lower,upper),
-                review_count=conn.execute("""SELECT count(*) FROM (SELECT item FROM collection_history WHERE uid=?
+                review_count=conn.execute("""SELECT count(*) FROM (SELECT item FROM sample_visible_history WHERE uid=?
                     UNION SELECT item FROM products WHERE uid=?1 AND imported=1)""",(uid,)).fetchone()[0],
                 progress=progress, pending=sum(r['result']!='complete' for r in progress.values()),
                 review=dict(last) if last is not None else None)

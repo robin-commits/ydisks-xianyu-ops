@@ -170,7 +170,7 @@ def recommend(conn, uid, opts, now, published, outcomes=()):
     for row in conn.execute("""SELECT p.item,p.body,p.collected_at,p.imported,coalesce(e.available,1) AS available,
             i.at ignored, o.source origin
         FROM products p LEFT JOIN heat_entities e USING(uid,item)
-        LEFT JOIN collection_history h USING(uid,item) LEFT JOIN selection_ignored i USING(uid,item)
+        LEFT JOIN sample_visible_history h USING(uid,item) LEFT JOIN selection_ignored i USING(uid,item)
         LEFT JOIN selection_origins o USING(uid,item)
         WHERE p.uid=? AND (p.imported=1 OR h.item IS NOT NULL)""",(uid,)):
         counts['pool']+=1

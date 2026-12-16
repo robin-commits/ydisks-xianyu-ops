@@ -13,7 +13,7 @@ go build -trimpath -buildvcs=false -ldflags='-s -w -X xianyu-go/internal/version
 go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$pkg/selection/selection-read" ./cmd/selection-read
 cp LICENSE NOTICE "$pkg/"
 cp "$here/install.sh" "$here/安装说明.md" "$pkg/"
-for name in service.py market.py sitewide.py sample_board.py cli_read.py discovery.py heat_history.py directions.py trials.py today.py explore.py; do
+for name in service.py market.py sitewide.py sample_board.py resource_match.py cli_read.py discovery.py heat_history.py directions.py trials.py today.py explore.py; do
   cp "packaging/selection/$name" "$pkg/selection/"
 done
 cp packaging/selection/goofish_cli/{LICENSE,NOTICE} "$pkg/selection/goofish_cli/"

@@ -163,6 +163,10 @@ def setup():
         if conn.execute('PRAGMA user_version').fetchone()[0] == 13:
             heat_history.migrate_reviews(conn)
             conn.execute('PRAGMA user_version=14')
+        if conn.execute('PRAGMA user_version').fetchone()[0] == 14:
+            for (uid,) in conn.execute('SELECT DISTINCT uid FROM collection_history WHERE current=1').fetchall():
+                sample_board.reconcile_current(conn,uid,current_options(conn,uid))
+            conn.execute('PRAGMA user_version=15')
         for (uid,) in conn.execute('SELECT DISTINCT uid FROM collection_history').fetchall():
             sample_board.prune_history(conn,uid,int(time.time()))
 
@@ -264,7 +268,7 @@ def state(conn,uid,page=1):
     if metadata:
         metadata = {k: metadata[k] for k in ('source','captured','sort','account','partial') if k in metadata}
     sample_opts=sample_board.options(conn,uid,options)
-    history_total=conn.execute("SELECT count(*) FROM collection_history WHERE uid=? AND current=0",(uid,)).fetchone()[0]
+    history_total=conn.execute("SELECT count(*) FROM sample_visible_history WHERE uid=? AND current=0",(uid,)).fetchone()[0]
     policy=conn.execute('SELECT rotation,last_account FROM selection_accounts WHERE uid=?',(uid,)).fetchone()
     result=dict(account_policy=dict(rotation=bool(policy['rotation']),last_account=policy['last_account']) if policy else dict(rotation=True,last_account=''),
                 history_total=history_total,options=options,schedules=schedules,ranking_source=sitewide.view(options),sample_board=sample_board.board(conn,uid,sample_opts,page),
@@ -277,6 +281,15 @@ def state(conn,uid,page=1):
                 snapshot=metadata,
                 imports=[dict(json.loads(r['body']),collected_at=r['collected_at']) for r in conn.execute('SELECT body,collected_at FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
                 listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),sample_opts['minimum'],sample_opts['maximum'],sample_opts['sort']))
+    # 旧任务日志保留原文，展示本轮摘要时与升级后重新核对的入榜数一致。
+    board,job=result['sample_board'],result['sample_job']
+    if (job and job['state'] in ('done','partial') and board['collection_counts']
+            and job['created']<=board['captured'] and conn.execute(
+                'SELECT 1 FROM sample_duplicates WHERE uid=? AND seen=?',(uid,board['captured'])).fetchone()):
+        summary=f"本轮新增入榜 {board['collection_counts']['ranked']} 件"
+        for entry in [job,*result['jobs']]:
+            if entry['id']==job['id']:
+                entry['message']=re.sub(r'本轮新增入榜 \d+ 件',summary,entry['message'])
     # 页面仅展示已核验的品类。独立导入记录保留供用户管理。
     pool=list(explore.inventory(conn,uid,sample_opts))
     result['discovery']=dict(library=sum(not p['imported'] for p in pool),
@@ -611,7 +624,7 @@ def review_heat(uid, scheduled, job_id=None, account=None):
         if paused:return paused,'blocked'
         now=int(time.time())
         ids = [row[0] for row in conn.execute("""SELECT candidates.item FROM (
-            SELECT item FROM collection_history WHERE uid=?1 UNION
+            SELECT item FROM sample_visible_history WHERE uid=?1 UNION
             SELECT item FROM products WHERE uid=?1 AND imported=1
         ) candidates LEFT JOIN heat_entities e ON e.uid=?1 AND e.item=candidates.item
           LEFT JOIN heat_reviewed r ON r.uid=?1 AND r.item=candidates.item
@@ -763,15 +776,24 @@ def collect_sample(uid,opts,account=None):
             conn.execute('UPDATE collection_history SET current=0 WHERE uid=? AND current=1',(uid,))
             conn.execute('INSERT OR REPLACE INTO sample_status VALUES(?,?)',(uid,captured))
             conn.execute('DELETE FROM sample_recent WHERE uid=? AND checked<=?',(uid,captured-sample_board.RECHECK_AFTER))
+            candidates=[]
+            def defer(key):
+                conn.execute('INSERT OR REPLACE INTO sample_recent VALUES(?,?,?,?)',
+                             (uid,key,fingerprints[key],captured))
             for item in details:
                 evidence,reason=sample_board.screen(item,opts)
-                if reason:
+                if evidence:
+                    candidates.append(item)
+                else:
                     stats[reason]+=1
-                if not evidence:
-                    key=item['item_id']
-                    conn.execute('INSERT OR REPLACE INTO sample_recent VALUES(?,?,?,?)',
-                                 (uid,key,fingerprints[key],captured))
+                    defer(item['item_id'])
+            # 同事务复核历史和新详情，拒绝项不写入商品、观测、来源或下轮历史。
+            for item,original in sample_board.distinct_details(conn,uid,opts,candidates):
+                if original:
+                    defer(item['item_id'])
                     continue
+                if item.get(opts['sort']) is None:
+                    stats['missing']+=1
                 item['detail_checked_at']=captured
                 source=origins[item['item_id']]
                 store_reading(conn,uid,item,captured,source,opts,current=True)
