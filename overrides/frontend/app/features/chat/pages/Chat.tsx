@@ -12,6 +12,7 @@ import ChatMetadataFeature from '../components/ChatMetadataFeature';
 import { ConversationListItem } from '../components/ConversationListItem';
 import { DeleteConversationDialog } from '../components/DeleteConversationDialog';
 import { ItemMessageCard } from '../components/ItemMessageCard';
+import { useChatComposerKeys } from '../composerKeys';
 import { useChat } from '../hooks';
 import { useChatMobilePane } from '../mobilePane';
 import type { ChatSession } from '../models';
@@ -36,6 +37,8 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser, initia
   } = useChat(initialChatLink);
   /** 点击消息的引用操作后，将输入焦点交给同会话的回复框。 */
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
+  // 仅文字输入框处理选词确认，按钮发送和粘贴图片保持原行为。
+  const composerKeys = useChatComposerKeys(activeAccountID, activeChatID, handleSend);
   /** 同时包含表情按钮和弹层，桌面点击与移动端触摸都能区分内外。 */
   const emojiPickerRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(/* 只在面板展开期间监听外部交互，卸载或收起后撤销监听。 */ () => {
@@ -300,7 +303,7 @@ const Chat: React.FC<ChatProps> = ({ libraryImageChooser: LibraryChooser, initia
                     <div className="min-w-0 flex-1">
                     {quote && <div className="flex items-center gap-2 rounded border-l-2 border-sky-400 bg-slate-100 px-2 py-1 text-xs text-slate-600"><span className="min-w-0 flex-1 truncate" title={quote}>引用文字　{quote}</span><button type="button" aria-label="取消引用" disabled={sending} onClick={/* 仅移除引文，保留用户输入的答复。 */ () => { selectQuote(null); composerRef.current?.focus(); }} className="rounded p-1 hover:bg-slate-200"><X size={14} /></button></div>}
                     <textarea ref={composerRef} value={draft} onChange={/* 当前回调处理用户交互或异步状态变化。 */ event => setDraft(event.target.value)} rows={1} maxLength={2000} enterKeyHint="send"
-                      onKeyDown={/* 当前回调处理 Enter 发送，并跳过中文输入法组词确认阶段。 */ event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void handleSend(); } }}
+                      {...composerKeys}
                       onPaste={/* 当前回调识别剪贴板中的图片并进入预览流程。 */ event => {
                         // files 保存剪贴板提供的文件候选列表。
                         const files = Array.from(event.clipboardData?.files || []);

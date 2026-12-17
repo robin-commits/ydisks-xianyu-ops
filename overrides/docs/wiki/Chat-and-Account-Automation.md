@@ -6,6 +6,8 @@
 
 Open Chat to see an account tab at the top. Each account has an isolated conversation list and message state. The lower area uses a standard two-column layout: conversations on the left and the current message window on the right.
 
+Press Enter to confirm an input method candidate without sending the draft. Press Enter again to send, or Shift + Enter for a new line.
+
 Chat supports:
 
 - Contact, avatar, nickname, user ID, product summary, and unread count; conversations are ordered by the last Xianyu message.
