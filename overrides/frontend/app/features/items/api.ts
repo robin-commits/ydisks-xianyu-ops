@@ -227,6 +227,21 @@ file of form.images) {
     return runContractRequest(/* signal 控制商品发布上传请求的取消和超时。 */ signal => contractClient.POST('/api/v1/items/publish', { body: contractMultipartBody(body), signal })) as unknown as Promise<ItemPublishResponse>;
 }
 
+const loginRequired = '该闲鱼账号登录已过期，请在账号管理中对该账号重新扫码授权后重试';
+
+// refreshPublishingAccount 只刷新当前发布账号，确认返回的账号一致才允许继续。
+export async function refreshPublishingAccount(cookieId: string, options?: RequestControlOptions) {
+  const profile = await runContractRequest(signal => contractClient.POST('/api/v1/accounts/{cid}/refresh-profile', {
+    params: { path: { cid: cookieId } }, signal,
+  }), options);
+  if (!profile.success || profile.id !== cookieId) {
+    if (profile.profile_error && !profile.profile_error.includes('FAIL_SYS_SESSION_EXPIRED')) {
+      throw new Error('账号资料刷新失败，请在账号管理中检查该账号的登录状态');
+    }
+    throw new Error(loginRequired);
+  }
+}
+
 // recommendPublishCategory 推荐商品发布分类。
 export const recommendPublishCategory = async (cookieId: string, keyword: string, options?: RequestControlOptions): Promise<CategoryRecommendationResponse> => {
   const lookup = () => runContractRequest(signal => contractClient.POST('/api/v1/items/publish-categories/recommend', {
@@ -241,16 +256,7 @@ export const recommendPublishCategory = async (cookieId: string, keyword: string
     if (!expired(error) || options?.signal?.aborted) throw error;
   }
   // 只刷新选中账号。确认可读取资料后允许再查一次，绝不重复提交商品。
-  const profile = await runContractRequest(signal => contractClient.POST('/api/v1/accounts/{cid}/refresh-profile', {
-    params: { path: { cid: cookieId } }, signal,
-  }), options);
-  const loginRequired = '该闲鱼账号登录已过期，请在账号管理中对该账号重新扫码授权，再获取类目';
-  if (!profile.success || profile.id !== cookieId) {
-    if (profile.profile_error && !profile.profile_error.includes('FAIL_SYS_SESSION_EXPIRED')) {
-      throw new Error('账号资料刷新失败，请在账号管理中检查该账号的登录状态');
-    }
-    throw new Error(loginRequired);
-  }
+  await refreshPublishingAccount(cookieId, options);
   try {
     return await lookup();
   } catch (error) {

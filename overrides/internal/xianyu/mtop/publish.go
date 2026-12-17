@@ -329,14 +329,18 @@ func (c *ClientImpl) uploadPublishImage(ctx context.Context, cookiesStr string, 
 	if err != nil {
 		return uploadedImage{}, updated, err
 	}
+	// 上传网关有时返回 HTML。页面正文可能含会话参数，不回显也不把网页直接判定为登录过期。
+	if bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))), []byte("<")) {
+		return uploadedImage{}, updated, fmt.Errorf("上传商品图片失败: 图片服务返回网页（HTTP %d），请检查账号登录状态后重试", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return uploadedImage{}, updated, fmt.Errorf("上传商品图片失败: http=%d body=%s", resp.StatusCode, truncate(string(raw), 240))
+		return uploadedImage{}, updated, fmt.Errorf("上传商品图片失败: http=%d", resp.StatusCode)
 	}
 	// decoded 用于本次流程后续判断的decoded
 	var decoded map[string]any
 	if // err 用于本次流程后续判断的err
 	err := json.Unmarshal(raw, &decoded); err != nil {
-		return uploadedImage{}, updated, fmt.Errorf("解析图片上传响应失败: %w (body=%s)", err, truncate(string(raw), 240))
+		return uploadedImage{}, updated, fmt.Errorf("解析图片上传响应失败: %w", err)
 	}
 	// obj 用于本次流程后续判断的obj
 	obj := mapFromAny(decoded["object"])
@@ -349,7 +353,7 @@ func (c *ClientImpl) uploadPublishImage(ctx context.Context, cookiesStr string, 
 		imageURL = mtopString(decoded["url"])
 	}
 	if imageURL == "" {
-		return uploadedImage{}, updated, fmt.Errorf("图片上传响应缺少 url: %s", truncate(string(raw), 240))
+		return uploadedImage{}, updated, errors.New("图片上传响应缺少 url")
 	}
 	// width、height 用于本次流程后续判断的width、height
 	width, height := parsePix(mtopString(obj["pix"]))

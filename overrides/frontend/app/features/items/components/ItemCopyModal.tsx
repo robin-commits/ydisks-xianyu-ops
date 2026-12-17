@@ -1,14 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { AccountDetail, Item, ItemPublishBatchResponse } from '../api';
-import { getItemPublishBatch, getShippingRules, previewItemCopy, startItemPublishBatch } from '../api';
+import { getItemPublishBatch, getShippingRules, previewItemCopy, refreshPublishingAccount, retryFailedItemPublishBatch, startItemPublishBatch } from '../api';
 import { batchStatusText } from '../batchState';
 
 /** ItemCopyBatch 包含预检和轮询响应共有的弹窗展示字段。 */
-type ItemCopyBatch = Pick<ItemPublishBatchResponse, 'id' | 'status'> & {
-  rows: Pick<ItemPublishBatchResponse['rows'][number], 'title' | 'price' | 'quantity' | 'cookie_id' | 'item_id' | 'status' | 'error_message' | 'failure_kind'>[];
+type ItemCopyBatch = Pick<ItemPublishBatchResponse, 'id' | 'status' | 'retryable' | 'updated_at'> & {
+  rows: Pick<ItemPublishBatchResponse['rows'][number], 'id' | 'title' | 'price' | 'quantity' | 'cookie_id' | 'item_id' | 'status' | 'error_message' | 'failure_kind'>[];
 };
+
+// 只允许原批次中明确停在图片准备阶段的单条失败，远端结果不明时不提供重试。
+function canRetryImageUpload(batch: ItemCopyBatch | undefined, target: string) {
+  const row = batch?.rows[0];
+  return Boolean(batch?.id.startsWith('batch_copy_') && batch.status === 'failed' && batch.retryable === 1 &&
+    batch.rows.length === 1 && row && row.cookie_id === target && row.status === 'failed' &&
+    row.failure_kind === 'publish' && !row.item_id &&
+    /^准备发布商品失败[:：]\s*(?:解析图片上传响应失败|上传商品图片失败|图片上传响应缺少 url)/.test(row.error_message));
+}
+
+// 兼容旧版服务写进历史任务的整段网页，保留可执行的错误提示。
+function copyError(message: string, retryable: boolean) {
+  if (retryable) return '上次图片上传失败，商品尚未提交。请核对标题、价格和库存后重试。';
+  return /<!doctype html|<html[ >]/i.test(message)
+    ? '闲鱼返回了异常网页，请先核对目标账号的登录状态和商品列表。' : message;
+}
 
 /** ItemCopyModalProps 提供源商品、可用账号及发布后页面刷新入口。 */
 interface ItemCopyModalProps {
@@ -38,8 +54,13 @@ export function ItemCopyModal({ item, accounts, accountName, onClose, onPublishe
   ));
   // row 是批次唯一的商品明细。
   const row = batch?.rows[0];
+  const retryable = canRetryImageUpload(batch, target);
+  // 在预检或账号刷新期间关闭弹窗，禁止其完成后继续提交。
+  const retryCheck = useRef<AbortController | null>(null);
+  useEffect(() => () => retryCheck.current?.abort(), []);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   // poll 根据批次的运行状态控制定时查询。
-  const poll = batch?.status === 'running' || batch?.status === 'canceling';
+  const poll = batch?.status === 'running' || batch?.status === 'canceling' || batch?.status === 'pending';
 
   /** prepare 读取源商品并生成或恢复同步批次。 */
   async function prepare(retrySingleStock = false) {
@@ -58,21 +79,54 @@ export function ItemCopyModal({ item, accounts, accountName, onClose, onPublishe
     }
   }
 
-  /** publish 只启动既有批次，即使请求中断也查询原批次确认结果。 */
-  async function publish() {
-    if (!batch) return;
+  /** publish 只处理当前已确认的原批次。提交后即使网络中断也只查询结果。 */
+  async function publish(retry = false) {
+    if (busy || !batch || unconfirmed || retryCheck.current) return;
+    const controller = new AbortController();
+    retryCheck.current = controller;
     setBusy(true);
     setError('');
     try {
-      await startItemPublishBatch(batch.id);
+      if (retry) {
+        if (!retryable || !row) return;
+        const options = { signal: controller.signal };
+        const current = await getItemPublishBatch(batch.id, options);
+        if (controller.signal.aborted) return;
+        const latest = current.rows[0];
+        if (current.id !== batch.id || !canRetryImageUpload(current, target) || !latest ||
+          latest.id !== row.id || latest.title !== row.title || latest.price !== row.price ||
+          latest.quantity !== row.quantity || current.updated_at !== batch.updated_at) {
+          setUnconfirmed(true);
+          setError('原任务已变化，未提交重试。请重新打开同步窗口核对。');
+          return;
+        }
+        await refreshPublishingAccount(target, options);
+        if (controller.signal.aborted) return;
+      }
+      setUnconfirmed(true);
+      let accepted = false;
+      try {
+        if (retry) await retryFailedItemPublishBatch(batch.id);
+        else await startItemPublishBatch(batch.id);
+        accepted = true;
+      } catch {
+        // 提交可能已被接收，仅回读原批次，绝不自动补发。
+        setError('提交结果暂未确认，请核对原任务状态。');
+      }
+      const next = await getItemPublishBatch(batch.id);
+      if (next.id !== batch.id) throw new Error('未能确认原任务，请重新打开同步窗口核对。');
+      setBatch(next);
+      // 请求超时时，读到的可能仍是提交前的旧记录，禁止直接再次提交。
+      if (accepted || next.status !== batch.status || next.updated_at !== batch.updated_at) {
+        setUnconfirmed(false);
+        setError('');
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '提交结果暂未确认');
-    }
-    try {
-      setBatch(await getItemPublishBatch(batch.id));
-    } catch {
-      setError('暂时无法查询发布结果，请重新打开同步窗口查询原任务');
+      if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : '无法确认原任务状态，请重新打开同步窗口核对。');
+      }
     } finally {
+      retryCheck.current = null;
       setBusy(false);
     }
   }
@@ -171,7 +225,7 @@ export function ItemCopyModal({ item, accounts, accountName, onClose, onPublishe
                 <dt>状态</dt><dd role="status">{preview?.target_item_id && row.status === 'success' ? '已更新原商品' : batchStatusText(batch.status)}{verifiedRule && ` · 已核对规则 #${verifiedRule}`}</dd>
               </dl>
               {row.item_id && <a className="font-bold text-blue-700" href={`https://www.goofish.com/item?id=${encodeURIComponent(row.item_id)}`} target="_blank" rel="noreferrer">查看闲鱼商品 {row.item_id}</a>}
-              {row.error_message && <p role="alert" className="text-red-700">{row.error_message}</p>}
+              {row.error_message && <p role="alert" className="text-red-700">{copyError(row.error_message, retryable)}</p>}
             </>
           )}
           {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-red-700">{error}</p>}
@@ -181,7 +235,8 @@ export function ItemCopyModal({ item, accounts, accountName, onClose, onPublishe
           {!batch && <button type="button" disabled={!target || busy || (stock !== '' && (!Number.isInteger(Number(stock)) || Number(stock) < 1 || Number(stock) > 999999))} onClick={/* 读取源商品和付款发货规则。 */ () => void prepare()} className="ios-btn-primary rounded-xl px-4 py-2 font-bold disabled:opacity-50">{busy ? '读取中…' : '预览同步'}</button>}
           {batch?.status === 'failed' && row?.failure_kind === 'stock_permission_missing' &&
             <button type="button" disabled={busy} onClick={/* 将原任务恢复为 1 件预检。 */ () => void prepare(true)} className="ios-btn-primary rounded-xl px-4 py-2 font-bold disabled:opacity-50">{busy ? '更新中…' : '改为 1 件并预览'}</button>}
-          {batch?.status === 'preview' && <button type="button" disabled={busy} onClick={publish} className="ios-btn-primary rounded-xl px-4 py-2 font-bold disabled:opacity-50">{busy ? '提交中…' : preview?.target_item_id ? '确认更新原商品' : '确认发布'}</button>}
+          {retryable && !unconfirmed && <button type="button" disabled={busy} onClick={() => void publish(true)} className="ios-btn-primary rounded-xl px-4 py-2 font-bold disabled:opacity-50">{busy ? '核对中…' : preview?.target_item_id ? '确认重试更新' : '确认重试发布'}</button>}
+          {batch?.status === 'preview' && !unconfirmed && <button type="button" disabled={busy} onClick={() => void publish()} className="ios-btn-primary rounded-xl px-4 py-2 font-bold disabled:opacity-50">{busy ? '提交中…' : preview?.target_item_id ? '确认更新原商品' : '确认发布'}</button>}
         </footer>
       </div>
     </div>, document.body,

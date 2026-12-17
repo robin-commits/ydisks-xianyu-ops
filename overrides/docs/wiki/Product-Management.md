@@ -53,6 +53,8 @@ Choose Copy to Another Account on a card or list row and preview the destination
 
 The preview checks the current seller listings. An unlisted target can be relisted. If the old ID is absent from both the active and unlisted catalogs, the preview identifies the former ID and prepares a new listing. Publishing checks the former ID again. Repeat copies to an active listing show the existing destination ID, current title and proposed title. Confirm Update to edit the title, description, price, images, category and paid-delivery rule while preserving destination inventory. Copying a listing back to the source account edits the original. If Xianyu rejects web editing for the category, the page reports that the listing and rule were not updated. Extra listings created by older reverse copies are retained. Manual and spreadsheet listings without a recorded source cannot be identified automatically.
 
+If an image upload failed before submission, the preview shows the original task. Check the destination, title, price and quantity. Choose Confirm Retry to check the destination account and retry that task. Previewing alone never retries publication. If the result is uncertain, check the seller listings first.
+
 If Xianyu explicitly rejects a quantity greater than one for a new listing, select Preview With One Unit before confirming publication.
 
 ## Bulk listing
