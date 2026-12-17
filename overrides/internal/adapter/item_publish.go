@@ -54,6 +54,25 @@ type categoryCandidateRecommender interface {
 
 // RecommendCategory 读取账号平台凭证、调用类目推荐并提交响应会话变化。
 func (p *ItemPublishPort) RecommendCategory(ctx context.Context, userID int64, cookieID, keyword string) (itemapp.CategoryRecommendation, error) {
+	// 单次类目查询和一次会话恢复共享超时。只重试只读匹配，绝不提交发布。
+	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	result, err := p.recommendCategoryOnce(requestCtx, userID, cookieID, keyword)
+	if !mtop.IsSessionExpiredErr(err) || requestCtx.Err() != nil {
+		return result, err
+	}
+	// 首次读取已经释放凭证锁并完成版本复核。续期成功后重新读取同一账号的最新快照。
+	if p.recoverExpired(requestCtx, cookieID, err) {
+		result, err = p.recommendCategoryOnce(requestCtx, userID, cookieID, keyword)
+		if !mtop.IsSessionExpiredErr(err) {
+			return result, err
+		}
+	}
+	return itemapp.CategoryRecommendation{}, itemapp.ErrCategorySessionExpired
+}
+
+// recommendCategoryOnce 读取本用户的账号会话并只调用一次类目推荐。
+func (p *ItemPublishPort) recommendCategoryOnce(ctx context.Context, userID int64, cookieID, keyword string) (itemapp.CategoryRecommendation, error) {
 	if p == nil || p.store == nil || p.store.Cookies == nil {
 		return itemapp.CategoryRecommendation{}, errors.New("商品发布存储未初始化")
 	}
@@ -70,11 +89,8 @@ func (p *ItemPublishPort) RecommendCategory(ctx context.Context, userID int64, c
 		unlock()
 		return itemapp.CategoryRecommendation{}, itemapp.ErrCategoryCredentialChanged
 	}
-	// requestCtx 和 cancel 控制类目推荐远端调用的最长时间。
-	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	// mtopCtx 和 cookieSession 保存带凭证快照的平台上下文及会话。
-	mtopCtx, cookieSession := withCookieSnapshot(requestCtx, latest)
+	mtopCtx, cookieSession := withCookieSnapshot(ctx, latest)
 	// initialValue 和 initialMetadata 保存远端调用前的凭证版本。
 	initialValue, initialMetadata := latest.Value, latest.MetadataJSON
 	unlock()

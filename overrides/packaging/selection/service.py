@@ -309,6 +309,11 @@ def enqueue(conn,uid,kind,args,slot=None):
 
 def action(conn,uid,data):
     act=data.get('action')
+    if act=='account_nicknames':
+        # 兼容旧版账号详情用备注覆盖昵称的情况，只读当前登录用户的已同步资料。
+        with closing(sqlite3.connect(PUBLISH_DATABASE,uri=True,timeout=2)) as published:
+            rows=published.execute('SELECT id,nickname FROM cookies WHERE user_id=?',(uid,))
+            return {'nicknames':[{'id':str(key),'nickname':(name or '').strip()} for key,name in rows]}
     if act=='library':
         return explore.library(conn,uid,current_options(conn,uid),data.get('page',1))
     if act=='ignore':

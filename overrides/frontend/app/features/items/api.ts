@@ -229,15 +229,34 @@ file of form.images) {
 
 // recommendPublishCategory 推荐商品发布分类。
 export const recommendPublishCategory = async (cookieId: string, keyword: string, options?: RequestControlOptions): Promise<CategoryRecommendationResponse> => {
-    // 类目推荐成功响应使用共享 CategoryRecommendationResponse。
-    // category 字段保留平台类目 ID、名称和频道类目 ID。
-    // tb_cat_id 继续保持可选，兼容电子资料类目。
-    // 请求仍携带账号 ID 和关键词。
-    // 失败响应由共享 HTTP 错误结构处理。
-    // 该类型收口不改变凭证刷新和错误处理。
-    // 前端批量发布流程可直接复用 category。
-    // 旧路径继续由现有 Vite 代理转发。
-	return runContractRequest(/* signal 控制商品类目推荐请求的取消和超时。 */ signal => contractClient.POST('/api/v1/items/publish-categories/recommend', { body: { cookie_id: cookieId, keyword } as never, signal }), options) as unknown as Promise<CategoryRecommendationResponse>;
+  const lookup = () => runContractRequest(signal => contractClient.POST('/api/v1/items/publish-categories/recommend', {
+    body: { cookie_id: cookieId, keyword } as never, signal,
+  }), options) as unknown as Promise<CategoryRecommendationResponse>;
+  // 只有旧版服务直接返回上游的 502 会话过期。新版已在服务端尝试恢复，不能重复触发。
+  const expired = (error: unknown) => error instanceof ApiError && error.status === 502 &&
+    error.message.includes('FAIL_SYS_SESSION_EXPIRED');
+  try {
+    return await lookup();
+  } catch (error) {
+    if (!expired(error) || options?.signal?.aborted) throw error;
+  }
+  // 只刷新选中账号。确认可读取资料后允许再查一次，绝不重复提交商品。
+  const profile = await runContractRequest(signal => contractClient.POST('/api/v1/accounts/{cid}/refresh-profile', {
+    params: { path: { cid: cookieId } }, signal,
+  }), options);
+  const loginRequired = '该闲鱼账号登录已过期，请在账号管理中对该账号重新扫码授权，再获取类目';
+  if (!profile.success || profile.id !== cookieId) {
+    if (profile.profile_error && !profile.profile_error.includes('FAIL_SYS_SESSION_EXPIRED')) {
+      throw new Error('账号资料刷新失败，请在账号管理中检查该账号的登录状态');
+    }
+    throw new Error(loginRequired);
+  }
+  try {
+    return await lookup();
+  } catch (error) {
+    if (expired(error)) throw new Error(loginRequired);
+    throw error;
+  }
 };
 
 // previewItemPublishBatch 预览商品批量发布。

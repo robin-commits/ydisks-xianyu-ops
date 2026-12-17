@@ -6204,6 +6204,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 账号登录已过期或凭证已变化
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: 统一错误响应
           content:
@@ -11167,6 +11173,9 @@ components:
           type: string
         nickname:
           type: string
+        platform_nickname:
+          type: string
+          description: 最近同步的闲鱼昵称，未同步时为空字符串，独立于账号备注。
         avatar_url:
           type: string
         login_method:

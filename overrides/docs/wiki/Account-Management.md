@@ -1,5 +1,7 @@
 # Account Management Guide
 
+Account cards show the local label in the heading and the last synced Xianyu nickname above the ID. Without a label, the nickname appears once in the heading. Use Refresh nickname and avatar to update the profile. You can also search by nickname.
+
 Choose Custom Order, move accounts up or down, and save. Ydisks stores the order in your user settings. Product Management opens on the first account.
 
 [中文](账号管理.zh-CN) | English

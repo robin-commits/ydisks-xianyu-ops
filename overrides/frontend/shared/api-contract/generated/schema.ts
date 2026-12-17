@@ -3750,6 +3750,8 @@ export interface components {
             show_browser: boolean;
             username: string;
             nickname: string;
+            /** @description 最近同步的闲鱼昵称，未同步时为空字符串，独立于账号备注。 */
+            platform_nickname?: string;
             avatar_url: string;
             login_method: string;
             last_login_at: number;
@@ -13882,6 +13884,15 @@ export interface operations {
             };
             /** @description 统一错误响应 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 账号登录已过期或凭证已变化 */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

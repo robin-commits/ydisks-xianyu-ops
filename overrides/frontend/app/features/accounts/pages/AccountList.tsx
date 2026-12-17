@@ -205,6 +205,7 @@ const AccountList: React.FC<AccountListProps> = ({ accountEditModal: AccountEdit
     return [
       account.id,
       account.nickname,
+      account.platform_nickname,
       account.remark,
       account.username,
       account.runtime_message,

@@ -2,6 +2,8 @@
 
 [中文](商品管理.zh-CN) | English
 
+When Xianyu reports an expired session during category lookup, the service attempts to renew that account and repeats the lookup once after a successful renewal. If the session is still expired, reauthorize that account by QR code in Account Management. A category lookup never submits a listing.
+
 ## Sync existing products
 
 Product List, Automation and Product Selection share the current account saved on the server. Manually selecting an account on any of these pages updates the other two pages and survives page refreshes. All three selectors follow the custom order saved in Account Management and default to the first account when the saved selection is unavailable.

@@ -137,6 +137,10 @@ func (s *Server) recommendItemPublishCategory(w http.ResponseWriter, r *http.Req
 			writeErr(w, http.StatusNotImplemented, callErr.Error())
 			return
 		}
+		if errors.Is(callErr, itemapp.ErrCategorySessionExpired) {
+			writeErrCode(w, http.StatusConflict, "platform_session_expired", itemapp.ErrCategorySessionExpired.Error(), "")
+			return
+		}
 		if errors.Is(callErr, itemapp.ErrCategoryCredentialChanged) {
 			writeErr(w, http.StatusConflict, callErr.Error())
 			return
