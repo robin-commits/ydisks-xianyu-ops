@@ -8,6 +8,8 @@ Open Chat to see an account tab at the top. Each account has an isolated convers
 
 Press Enter to confirm an input method candidate without sending the draft. Press Enter again to send, or Shift + Enter for a new line.
 
+The current browser tab remembers up to 128 viewed conversations and their latest message times. It stores no chat text. When you switch accounts or refresh, the account badge and sidebar ignore stale counts for an unchanged last message. New buyer messages still trigger alerts.
+
 Chat supports:
 
 - Contact, avatar, nickname, user ID, product summary, and unread count; conversations are ordered by the last Xianyu message.

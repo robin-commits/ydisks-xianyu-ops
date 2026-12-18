@@ -1,3 +1,4 @@
+import { forgetViewed,rememberViewed,visibleSession } from './readState';
 import type React from 'react';
 import { useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState } from 'react';
 import { getAccountOrder,sortAccounts } from '../../../shared/accounts/accountOrder';
@@ -281,7 +282,7 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
       const page = await getChatSessionPage(accountID, undefined, { signal: controller.signal }, true);
       if (!isCurrentChatRequest(sessionSequence.current, sequence, controller.signal)) return [];
       // sessions 保留当前打开会话的本地已读状态，避免刷新响应迟到后重新展示未读徽标。
-      const sessions = page.sessions.map(/* session 按当前活跃会话覆写已读计数。 */ session => (
+      const sessions = page.sessions.map(visibleSession).map(/* session 按当前活跃会话覆写已读计数。 */ session => (
         accountID === activeAccountRef.current && session.chat_id === activeChatRef.current
           ? { ...session, unread_count: 0 }
           : session
@@ -326,7 +327,7 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
 			const page = await getChatSessionPage(accountID, undefined, { signal: controller.signal }, false);
 			if (!isCurrentChatRequest(sessionSequence.current, sequence, controller.signal)) return [];
 			// sessions 保存本地会话列表，并保留当前会话已读投影。
-			const sessions = page.sessions.map(/* session 保存当前本地恢复遍历的会话。 */ session => accountID === activeAccountRef.current && session.chat_id === activeChatRef.current ? { ...session, unread_count: 0 } : session);
+			const sessions = page.sessions.map(visibleSession).map(/* session 保存当前本地恢复遍历的会话。 */ session => accountID === activeAccountRef.current && session.chat_id === activeChatRef.current ? { ...session, unread_count: 0 } : session);
 			setSessionsByAccount(/* current 保存本地恢复后的账号会话映射。 */ current => ({ ...current, [accountID]: sessions }));
 			setStoredContactCursors(/* current 保存本地联系人下一页游标。 */ current => ({ ...current, [accountID]: page.next_stored_cursor }));
 			setStoredHasMoreContacts(/* current 保存本地联系人是否仍有下一页。 */ current => ({ ...current, [accountID]: page.stored_has_more ?? page.has_more }));
@@ -366,7 +367,7 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
         const sessionPages = await Promise.all(enabled.map(/* 当前回调处理集合中的单个元素。 */ async account => [account.id, await getChatSessionPage(account.id, undefined, { signal: controller.signal })] as const));
         if (controller.signal.aborted) return;
         setAccounts(orderedEnabled);
-        setSessionsByAccount(Object.fromEntries(sessionPages.map(/* 当前回调处理集合中的单个元素。 */ ([id, page]) => [id, page.sessions])));
+        setSessionsByAccount(Object.fromEntries(sessionPages.map(/* 当前回调处理集合中的单个元素。 */ ([id, page]) => [id, page.sessions.map(visibleSession)])));
         setContactCursors(Object.fromEntries(sessionPages.map(/* 当前回调处理集合中的单个元素。 */ ([id, page]) => [id, page.next_cursor])));
         setStoredContactCursors(Object.fromEntries(sessionPages.map(/* 当前回调记录每个账号本地联系人首页的下一游标。 */ ([id, page]) => [id, page.next_stored_cursor])));
         setPlatformHasMoreContacts(Object.fromEntries(sessionPages.map(/* 当前回调记录每个账号平台联系人分页状态。 */ ([id, page]) => [id, page.platform_has_more ?? page.has_more])));
@@ -475,7 +476,8 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
       if (!isCurrentChatRequest(messageSequence.current, sequence, controller.signal)) return;
       // readReceipts 只确认可被平台接受的普通入站消息。
       const readReceipts = collectChatReadReceipts(page.messages, activeChatID);
-      void markChatRead(activeAccountID, activeChatID, readReceipts, { signal: controller.signal });
+      // 加载完成后回执独立提交，切换会话只取消读请求。
+      void markChatRead(activeAccountID, activeChatID, readReceipts).catch(/* 网络错误留待再次打开时同步。 */ () => undefined);
       setMessages(page.messages);
       setHasOlder(page.has_more);
       setHistoryCursor(page.next_cursor);
@@ -584,6 +586,12 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
     }
   }, [activeAccountID, activeChatID, hasOlder, historyCursor, messages, olderLoading]);
 
+  useEffect(/* 当前会话渲染的消息包括买家来信和卖家自己的最新回复。 */ () => {
+    if (activeAccountID && activeChatID && !messagesLoading && document.visibilityState !== 'hidden') {
+      rememberViewed(activeAccountID, activeChatID, messages);
+    }
+  }, [activeAccountID, activeChatID, messages, messagesLoading]);
+
   /** handleLiveMessage 将应用壳唯一连接发布的消息同步到当前聊天页的会话、消息和已读状态。 */
   const handleLiveMessage = useCallback(/* 当前回调只处理类型化聊天消息，不解析原始 WebSocket 帧。 */ (message: ChatMessage): void => {
     // accountID 保存当前实时消息所属账号，用于隔离不同闲鱼账号的会话状态。
@@ -592,6 +600,9 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
       deletionNeedsLocalReloadRef.current = true;
       return;
     }
+    // unreadIncoming 排除已读回放和系统通知。
+    const unreadIncoming = message.direction === 'incoming' && message.message_type !== 'system' && message.read_status !== 2;
+    if (unreadIncoming) forgetViewed(accountID, message.chat_id);
     // knownInLoadedSessions 从已提交的内存快照判断消息是否属于当前已加载会话，不依赖 React 更新器执行时机。
     const knownInLoadedSessions = (sessionsByAccountRef.current[accountID] || []).some(/* row 保存当前参与同步会话匹配的本地行。 */ row => row.chat_id === message.chat_id);
     setSessionsByAccount(/* 当前回调在对应账号会话列表中合并最新消息与未读计数。 */ current => {
@@ -606,15 +617,15 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
         ...row,
         last_message: message.content,
         last_message_at: message.sent_at,
-        unread_count: message.direction === 'incoming' && message.message_type !== 'system' && (activeAccountRef.current !== accountID || activeChatRef.current !== message.chat_id) ? row.unread_count + 1 : row.unread_count,
+        unread_count: unreadIncoming && (activeAccountRef.current !== accountID || activeChatRef.current !== message.chat_id) ? row.unread_count + 1 : row.unread_count,
       } : row).sort(/* a、b 保存参与时间倒序比较的两条会话行。 */ (a, b) => b.last_message_at - a.last_message_at) };
     });
     if (activeAccountRef.current === accountID && activeChatRef.current === message.chat_id) {
       setMessages(/* 当前回调合并实时消息并同步后续入站消息确认的出站已读状态。 */ current => markOutgoingMessagesReadByIncoming(mergeLiveMessage(current, message), message));
-      if (message.direction === 'incoming' && message.message_type !== 'system') {
+      if (unreadIncoming) {
         // readReceipts 为当前实时消息生成平台要求的会话读取回执。
         const readReceipts = collectChatReadReceipts([message], message.chat_id);
-        void markChatRead(accountID, message.chat_id, readReceipts);
+        void markChatRead(accountID, message.chat_id, readReceipts).catch(/* 稍后重新打开时同步。 */ () => undefined);
       }
     }
     if (!knownInLoadedSessions) void reloadSessions(accountID);
@@ -698,7 +709,7 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
       // page 页码。
       const page = await getChatSessionPage(accountID, platformHasMoreContacts[accountID] ? contactCursors[accountID] : undefined, { signal: controller.signal }, platformHasMoreContacts[accountID] === true, storedContactCursors[accountID]);
       if (!isCurrentChatRequest(contactSequence.current, sequence, controller.signal)) return;
-      setSessionsByAccount(/* 当前回调追加键集分页结果并按稳定会话排序去重。 */ current => ({ ...current, [accountID]: mergeChatSessions(current[accountID] || [], page.sessions).map(/* session 对当前打开会话保持本地已读状态。 */ session => (
+      setSessionsByAccount(/* 当前回调追加键集分页结果并按稳定会话排序去重。 */ current => ({ ...current, [accountID]: mergeChatSessions(current[accountID] || [], page.sessions.map(visibleSession)).map(/* session 对当前打开会话保持本地已读状态。 */ session => (
         accountID === activeAccountRef.current && session.chat_id === activeChatRef.current ? { ...session, unread_count: 0 } : session
       )) }));
       setContactCursors(/* 当前回调处理用户交互或异步状态变化。 */ current => ({ ...current, [accountID]: page.next_cursor }));

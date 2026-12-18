@@ -1,3 +1,4 @@
+import { forgetViewed } from './readState';
 // @vitest-environment jsdom
 import { act,renderHook,waitFor } from '@testing-library/react';
 import { beforeEach,describe,expect,test,vi } from 'vitest';
@@ -81,6 +82,7 @@ describe('useChat', /* 当前回调处理聊天加载、分页、发送和实时
     getSessionPageMock.mockResolvedValue({ sessions: [sessionFixture], has_more: true, next_cursor: 2 });
     getMessagePageMock.mockResolvedValue({ messages: [messageFixture], has_more: true, next_cursor: 2, session: sessionFixture });
 		deleteSessionMock.mockResolvedValue({ success: true });
+    forgetViewed('account-1', 'chat-1');
     markReadMock.mockResolvedValue({ success: true });
     sendMessageMock.mockResolvedValue({ message: sentMessageFixture });
     sendImageMock.mockResolvedValue({ message: sentMessageFixture });
@@ -164,7 +166,7 @@ describe('useChat', /* 当前回调处理聊天加载、分页、发送和实时
     expect(hook.result.current.messages).toEqual([messageFixture]);
     expect(markReadMock).toHaveBeenCalledWith('account-1', 'chat-1', [
       { messageId: 'message-1', sessionId: 'chat-1', cid: 'chat-1@goofish', conversationType: 1 },
-    ], expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    ]);
     expect(hook.result.current.unreadForAccount('account-1')).toBe(0);
     await act(
       // emptySendAction 在没有草稿时阻止文字发送。
@@ -314,6 +316,31 @@ describe('useChat', /* 当前回调处理聊天加载、分页、发送和实时
       async () => hook.result.current.retrySend(),
     );
     expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    hook.unmount();
+  });
+
+  test('看完系统卡片并切换账号后，旧的四条未读不会回来，新消息仍提醒', /* 使用独立的账号和已读会话。 */ async () => {
+    // second 对应当前停留的另一个账号。
+    const second = { ...sessionFixture, account_id: 'account-2', chat_id: 'chat-2', unread_count: 0 };
+    getDetailsMock.mockResolvedValue([accountFixture, { ...accountFixture, id: second.account_id }]);
+    getSessionPageMock.mockImplementation(/* 仅第一个账号上报过期的四条未读。 */ async id => ({
+      sessions: [id === 'account-1' ? { ...sessionFixture, unread_count: 4 } : second], has_more: false,
+    }));
+    getMessagePageMock.mockImplementation(/* 买家没有发新消息，末条是卖家的回复。 */ async id => ({
+      messages: id === 'account-1' ? [sentMessageFixture] : [],
+      has_more: false, session: id === 'account-1' ? sessionFixture : second,
+    }));
+    // hook 先打开第一个会话，随后切到另一个账号。
+    const hook = renderHook(/* 两个模拟账号。 */ () => useChat());
+    await waitFor(/* 等待消息展示。 */ () => expect(hook.result.current.messages).toEqual([sentMessageFixture]));
+    act(/* 切换到另一个账号。 */ () => hook.result.current.setActiveAccountID('account-2'));
+    await waitFor(/* 切换完成。 */ () => expect(hook.result.current.activeChatID).toBe('chat-2'));
+    await act(/* 重放相同的末条时间和平台红点。 */ async () => { await hook.result.current.reloadSessions('account-1'); });
+    expect(hook.result.current.unreadForAccount('account-1')).toBe(0);
+    act(/* 回放已读消息。 */ () => publishChatLiveMessage({ ...messageFixture, read_status: 2 }));
+    expect(hook.result.current.unreadForAccount('account-1')).toBe(0);
+    act(/* 新来信应点亮未读。 */ () => publishChatLiveMessage({ ...messageFixture, sent_at: 2, message_key: 'next' }));
+    expect(hook.result.current.unreadForAccount('account-1')).toBe(1);
     hook.unmount();
   });
 
