@@ -141,9 +141,8 @@ func (i *Items) UpsertBasicTx(ctx context.Context, tx *sql.Tx, r *ItemInfoRow) e
 //
 // 远端列表只提供商品基础信息，因此保留本地的描述和多数量发货设置；基础字段
 // （标题、分类、价格、详情）由远端非空值覆盖，多规格标记由本次远端探测结果覆盖。整个 reconcile
-// 在一个事务内完成，只有在全部远端商品写入成功后，才会逻辑删除本次全集中不存在的本地商品。
-// 这些商品的商品级自动化规则在无待处理运行时被物理删除以解除卡密引用，否则仅停用并逻辑删除；
-// 同账号历史遗留且已无待处理运行的已删除规则一并清理。
+// 在一个事务内完成。在售列表缺失不等于永久删除。有商品级付款规则的商品仅标记为下架，
+// 保留原规则、动作和运行历史，直到明确删除。其余缺失商品沿用原有清理逻辑。
 // SyncFromRemote 同步FromRemote。
 func (i *Items) SyncFromRemote(ctx context.Context, cookieID string, rows []ItemInfoRow) (ItemSyncResult, error) {
 	cookieID = strings.TrimSpace(cookieID)
@@ -194,11 +193,11 @@ func (i *Items) SyncFromRemote(ctx context.Context, cookieID string, rows []Item
 		}
 	}
 
-	// args 用于本次流程后续判断的args
+	// args 在缺失商品标记和清理时共用，避免两次拼接的 ID 顺序不一致。
 	args := make([]any, 0, len(remoteIDs)+1)
 	args = append(args, cookieID)
-	// deleteQuery 用于本次流程后续判断的delete查询
-	deleteQuery := `UPDATE item_info SET deleted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE cookie_id=? AND deleted_at IS NULL AND platform_off_shelf=0`
+	// missing 限定本账号本轮未返回的原在售商品。
+	missing := ` WHERE cookie_id=? AND deleted_at IS NULL AND platform_off_shelf=0`
 	if len(remoteIDs) > 0 {
 		// placeholders 用于本次流程后续判断的placeholders
 		placeholders := make([]string, 0, len(remoteIDs))
@@ -207,9 +206,22 @@ func (i *Items) SyncFromRemote(ctx context.Context, cookieID string, rows []Item
 			placeholders = append(placeholders, "?")
 			args = append(args, itemID)
 		}
-		deleteQuery += ` AND item_id NOT IN (` + strings.Join(placeholders, ",") + ")"
+		missing += ` AND item_id NOT IN (` + strings.Join(placeholders, ",") + ")"
 	}
-	// deletedResult、err 用于本次流程后续判断的deletedResult、err
+	// holdQuery 复用主动下架的状态。保留禁用规则，但不改变任何规则的开关。
+	holdQuery := `UPDATE item_info SET platform_off_shelf=1, updated_at=CURRENT_TIMESTAMP` + missing + `
+        AND item_id<>'' AND EXISTS (
+            SELECT 1 FROM automation_rules r JOIN cookies c ON c.id=r.cookie_id AND c.user_id=r.user_id
+            WHERE r.cookie_id=item_info.cookie_id AND r.item_id=item_info.item_id
+              AND r.trigger_type='order_paid' AND r.deleted_at IS NULL
+        )`
+	// 保留标记写入失败时回滚本轮全部更新。
+	if _, err := tx.ExecContext(ctx, holdQuery, args...); err != nil {
+		return rollback(err)
+	}
+	// deleteQuery 只清理未进入下架保留状态的其他缺失商品。
+	deleteQuery := `UPDATE item_info SET deleted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP` + missing
+	// deletedResult、err 只计算逻辑删除，不将已保留的下架商品计入删除数。
 	deletedResult, err := tx.ExecContext(ctx, deleteQuery, args...)
 	if err != nil {
 		return rollback(err)
@@ -392,12 +404,14 @@ func (i *Items) SetMultiQuantity(ctx context.Context, cookieID, itemID string, o
 
 // SetPlatformOffShelf 记录平台已确认的上下架操作，保留下架商品的规则和详情。
 func (i *Items) SetPlatformOffShelf(ctx context.Context, account, item string, off bool) error {
+	// 只接受原账号同一商品的上下架状态。
 	_, err := i.DB.ExecContext(ctx, `UPDATE item_info SET platform_off_shelf=?,updated_at=CURRENT_TIMESTAMP WHERE cookie_id=? AND item_id=?`, boolToInt(off), account, item)
 	return err
 }
 
 // RestoreRelistedItem 在一个事务中恢复当前商品的目录可见性，不修改既有规格和交付设置。
 func (i *Items) RestoreRelistedItem(ctx context.Context, row ItemInfoRow) error {
+	// tx、err 让商品恢复与清除下架标记同进同退。
 	tx, err := i.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err

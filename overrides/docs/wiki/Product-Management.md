@@ -45,6 +45,7 @@ A single listing offers four modes: **free shipping**, **by distance**, **fixed 
 - Product Management restores the saved current account and falls back to the first account in the saved order. The Current Account selector controls both the product list and Sync Products.
 - Select the account, open Unlisted, select a listing from the live paginated list, and confirm permanent deletion. Ydisks checks that the listing is unlisted before submitting the deletion and removes the local record and rules after Xianyu confirms.
 - Unlist on Xianyu refreshes the product list and retains the listing and its rules. Select a listing under Unlisted to relist it or permanently delete it. After Xianyu acknowledges the relist, the item immediately leaves Unlisted and both lists refresh. The page reads the unlisted catalog again if it still returns the old card.
+- A full sync reads active listings. If a product with a payment rule drops out of the results, Ydisks moves it out of the active catalog and keeps its rules, templates, and enabled settings. Relisting the same item ID on the same account retains the original rules. A new item ID needs its own rule. Confirming permanent deletion still removes the association.
 - Use Link Delivery Rule/View Delivery Rules/N delivery rules to inspect the product rules. For specification products, verify every specification match.
 
 ## Copy to another account
