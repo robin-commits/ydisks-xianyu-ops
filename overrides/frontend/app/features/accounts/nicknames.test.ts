@@ -31,3 +31,14 @@ test('旧版昵称查询失败保留账号管理和原备注', async () => {
   const result = await getAccountDetails(undefined, true);
   expect(result[0]).toMatchObject({ remark: '工作号', platform_nickname: '' });
 });
+
+/** 原开关只负责旧的即时提交，独立服务据账号返回实际设置。 */
+test('按登录账号恢复售出复查开关，旧实例继续使用原开关', async () => {
+  /** 补读顺序与账号顺序相反，未安装复查服务的账号不覆盖原值。 */
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json([{...accounts[0],auto_relist:false},{...accounts[1],auto_relist:true}]))
+    .mockResolvedValueOnce(Response.json({ nicknames: [{id:'second',nickname:'乙'},{id:'first',nickname:'甲',auto_relist:true}] }));
+  vi.stubGlobal('fetch',fetch);
+  /** result 为编辑弹窗使用的初始设置。 */
+  const result = await getAccountDetails(undefined,true);
+  expect(result.map(/* 按原排序返回开关。 */r=>r.auto_relist)).toEqual([true,true]);
+});

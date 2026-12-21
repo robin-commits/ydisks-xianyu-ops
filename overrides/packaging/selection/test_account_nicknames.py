@@ -23,3 +23,15 @@ class AccountNicknameTest(unittest.TestCase):
                 rows = service.action(None, 1, body)['nicknames']
                 self.assertCountEqual(rows, [{'id': 'a', 'nickname': '海风与山'}, {'id': 'b', 'nickname': ''}])
                 self.assertEqual(service.action(None, 3, body), {'nicknames': []})
+
+    def test_sale_switch_is_scoped_and_paused_accounts_can_reenable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'profiles.db'
+            with closing(sqlite3.connect(path)) as c:
+                c.executescript("""CREATE TABLE cookies(id,user_id,nickname);
+                  CREATE TABLE ydisks_sale_policy(account,owner,enabled,blocked);
+                  INSERT INTO cookies VALUES('a',1,'甲'),('b',1,'乙'),('c',2,'丙');
+                  INSERT INTO ydisks_sale_policy VALUES('a',1,1,''),('b',1,1,'risk'),('c',2,1,'');""")
+            with patch.object(service,'PUBLISH_DATABASE',path.as_uri()+'?mode=ro'):
+                rows=service.action(None,1,dict(action='account_nicknames',uid=2))['nicknames']
+                self.assertEqual({r['id']:r['auto_relist'] for r in rows},{'a':True,'b':False})

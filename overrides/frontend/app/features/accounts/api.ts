@@ -58,15 +58,27 @@ const accountAvatarURL = (item: AccountSummaryResponse, version: string): string
   }
 };
 
-// 旧版账号接口只返回备注优先的显示名。整页一次补齐本机昵称，失败时仍可管理账号。
-async function legacyNicknames(options?: RequestControlOptions): Promise<Map<string, string>> {
+/** 仅补充当前用户已有账号的公开昵称与售出复查开关，兼容未安装复查服务的实例。 */
+type LegacyProfile = {
+  /** 同一账号在当前用户下的稳定编号。 */
+  id: string;
+  /** 最近同步的闲鱼昵称。 */
+  nickname: string;
+  /** 独立复查服务管理开关时返回实际状态。 */
+  auto_relist?: boolean;
+};
+
+/** 旧版账号列表一次补齐全部本地资料，不发起平台请求，取消随账号页加载。 */
+async function legacyProfiles(/* options 复用账号页取消信号。 */options?: RequestControlOptions): Promise<Map<string, LegacyProfile>> {
   try {
-    const result = await runContractRequest(signal => contractClient.POST('/api/v1/selection', {
+    /** result 只读取本用户本机资料。 */
+    const result = await runContractRequest(/* signal 限制这次补读。 */signal => contractClient.POST('/api/v1/selection', {
       body: { action: 'account_nicknames' }, signal,
     }), { signal: options?.signal, timeoutMs: 3000, skipAuthLogout: true });
-    const rows = (result as { nicknames?: { id: string; nickname: string }[] }).nicknames;
-    return new Map(rows?.map(row => [row.id, row.nickname]));
-  } catch (error) {
+    /** rows 允许旧服务仅提供昵称。 */
+    const rows = (result as { /** 已按归属过滤的账号摘要。 */ nicknames?: LegacyProfile[] }).nicknames;
+    return new Map(rows?.map(/* 以账号编号匹配，不能依赖顺序。 */row => [row.id, row]));
+  } catch (/* error 用于传播页面卸载时的取消。 */error) {
     if (options?.signal?.aborted) throw error;
     return new Map();
   }
@@ -78,8 +90,9 @@ export const getAccountDetails = async (options?: RequestControlOptions, include
   const response = await runContractRequest(/* signal 是本次账号详情读取请求的超时与取消控制信号。 */ signal => contractClient.GET('/api/v1/accounts/details', { signal }), options);
   // data 是兼容数组、null 和历史 data 包裹后的账号摘要列表。
   const data = collectionFrom<AccountSummaryResponse>(response, ['data', 'accounts', 'details']);
-  const cached = includeNicknames && data.some(item => item.platform_nickname === undefined && item.remark?.trim())
-    ? await legacyNicknames(options) : undefined;
+  /** cached 仅在旧版账号管理页补充真实昵称和独立开关。 */
+  const cached = includeNicknames && data.some(/* 旧版响应缺少平台昵称字段。 */item => item.platform_nickname === undefined)
+    ? await legacyProfiles(options) : undefined;
   // avatarVersion 头像缓存版本，用于当前 API 处理流程。
   const avatarVersion = Date.now().toString();
   return data.map(/* 当前回调用于处理集合元素或接口响应。 */ item => ({
@@ -89,7 +102,7 @@ export const getAccountDetails = async (options?: RequestControlOptions, include
     auto_confirm: item.auto_confirm,
     auto_consign: item.auto_consign === true,
     auto_bargain: item.auto_bargain === true,
-    auto_relist: item.auto_relist === true,
+    auto_relist: cached?.get(item.id)?.auto_relist ?? (item.auto_relist === true),
     consign_proof_mode: normalizeConsignProofMode(item.consign_proof_mode),
     consign_proof_text: item.consign_proof_text || '',
     manual_takeover_minutes: normalizeManualTakeoverMinutes(item.manual_takeover_minutes),
@@ -103,7 +116,7 @@ export const getAccountDetails = async (options?: RequestControlOptions, include
     login_password_configured: undefined,
     show_browser: item.show_browser === true || item.show_browser === 1 || item.show_browser === '1' || item.show_browser === 'true',
     nickname: item.nickname || item.remark || `账号 ${item.id.substring(0,6)}`,
-    platform_nickname: (item.platform_nickname ?? cached?.get(item.id))?.trim() || '',
+    platform_nickname: (item.platform_nickname ?? cached?.get(item.id)?.nickname)?.trim() || '',
     avatar_url: accountAvatarURL(item, avatarVersion),
     profile_error: item.profile_error || '',
     ai_enabled: false,

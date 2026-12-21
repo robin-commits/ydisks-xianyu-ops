@@ -196,6 +196,10 @@ func (b cancelOnCloseBody) Close() error {
 
 // roundTripWithTimeout 在 timeout 内发送请求；timeout 为零时原样发送。
 func (t pacingTransport) roundTripWithTimeout(req *http.Request) (*http.Response, error) {
+	// guard 只在售出恢复提交时非空，避免排队等待期间发生手动下架、关停开关或凭证变更。
+	if guard, ok := req.Context().Value(soldGuardKey{}).(*soldGuard); ok && (guard.used.Swap(true) || !guard.valid()) {
+		return nil, ErrItemStockChanged
+	}
 	if t.timeout <= 0 {
 		return t.base.RoundTrip(req)
 	}

@@ -349,6 +349,13 @@ def action(conn,uid,data):
     if act=='account_nicknames':
         # 兼容旧版账号详情用备注覆盖昵称的情况，只读当前登录用户的已同步资料。
         with closing(sqlite3.connect(PUBLISH_DATABASE,uri=True,timeout=2)) as published:
+            # 旧版云服务仍使用原开关表单，读取时从独立的售出复查策略补回同一用户的实际状态。
+            if published.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ydisks_sale_policy'").fetchone():
+                rows=published.execute('''SELECT c.id,c.nickname,coalesce(p.enabled,0),coalesce(p.blocked,'')
+                    FROM cookies c LEFT JOIN ydisks_sale_policy p ON p.account=c.id AND p.owner=c.user_id
+                    WHERE c.user_id=?''',(uid,))
+                return {'nicknames':[{'id':str(key),'nickname':(name or '').strip(),'auto_relist':bool(flag and not blocked)}
+                                     for key,name,flag,blocked in rows]}
             rows=published.execute('SELECT id,nickname FROM cookies WHERE user_id=?',(uid,))
             return {'nicknames':[{'id':str(key),'nickname':(name or '').strip()} for key,name in rows]}
     if (act in ('bind','material_product','sitewide_product') or (act=='heat_watch' and data.get('selected'))) and isinstance(data.get('item'),str):

@@ -1,0 +1,20 @@
+[Unit]
+Description=Ydisks sold item checks
+After=ydisks-xianyu-helper.service
+[Service]
+Type=simple
+User=ydisks-xianyu-helper
+Group=ydisks-xianyu-helper
+WorkingDirectory=/opt/ydisks-xianyu-helper
+EnvironmentFile=/opt/ydisks-xianyu-helper/config/config.env
+ExecStart=/opt/ydisks-xianyu-helper/sold-relist/worker
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/ydisks-xianyu-helper/state/data
+UMask=0077
+[Install]
+WantedBy=multi-user.target
