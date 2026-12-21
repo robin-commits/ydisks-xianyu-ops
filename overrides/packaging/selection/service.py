@@ -88,7 +88,10 @@ def setup():
         conn.executescript(heat_history.SCHEMA)
         conn.executescript(explore.SCHEMA)
         trials.setup(conn)
-        conn.executescript(sample_board.SCHEMA)
+        # 已安装实例仅在旧视图缺少移除条件时重建视图，不改原始采集记录。
+        view=conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='sample_visible_history'").fetchone()
+        upgrade='DROP VIEW sample_visible_history;' if view and 'selection_removed' not in view[0] else ''
+        conn.executescript('BEGIN IMMEDIATE;'+upgrade+sample_board.SCHEMA+'COMMIT;')
         if 'collected_at' not in {column[1] for column in conn.execute('PRAGMA table_info(products)')}:
             conn.execute('ALTER TABLE products ADD COLUMN collected_at INTEGER')
         if 'current' not in {column[1] for column in conn.execute('PRAGMA table_info(collection_history)')}:
@@ -292,6 +295,11 @@ def state(conn,uid,page=1):
                 entry['message']=re.sub(r'本轮新增入榜 \d+ 件',summary,entry['message'])
     # 页面仅展示已核验的品类。独立导入记录保留供用户管理。
     pool=list(explore.inventory(conn,uid,sample_opts))
+    removed={r[0] for r in conn.execute('SELECT item FROM selection_removed WHERE uid=?',(uid,))}
+    if removed:
+        result['ranked']=[r for r in result['ranked'] if r['item_id'] not in removed]
+        if result['ranking_source'].get('items'):
+            result['ranking_source']=dict(result['ranking_source'],items=[r for r in result['ranking_source']['items'] if r['item_id'] not in removed])
     result['discovery']=dict(library=sum(not p['imported'] for p in pool),
         eligible=[p['item_id'] for p in pool],ignored=[p['item_id'] for p in pool if p['ignored']])
     result['diagnostics']=sample_board.diagnostics(conn,uid,result['sample_board']['captured'],int(time.time()))
@@ -307,13 +315,45 @@ def enqueue(conn,uid,kind,args,slot=None):
         raise ValueError('当前已有任务，请等待其完成') from None
     WAKE.set()
 
+def remove_failed_product(conn,uid,data):
+    # 删除选品只改变当前用户的展示与复查范围，保留原批次、其他账号的发布关联和防重依据。
+    key,target,batch=(data.get(field) for field in ('item','target','batch'))
+    if not (isinstance(key,str) and ITEM.fullmatch(key) and isinstance(target,str) and target.isdigit()
+            and isinstance(batch,str) and re.fullmatch(r'batch_[A-Za-z0-9_-]{1,120}',batch)):
+        raise ValueError('请选择有效的发布失败商品')
+    if not conn.in_transaction:
+        conn.execute('BEGIN IMMEDIATE')
+    linked=conn.execute('SELECT 1 FROM listings WHERE uid=? AND item=? AND target=? AND batch=?',
+                        (uid,key,target,batch)).fetchone()
+    if not linked:
+        raise ValueError('发布关联已变化，请刷新后重试')
+    # 来源、账号、批次和单行终态均从服务端核实。远端结果未知也只移除选品，绝不触发重试。
+    with closing(sqlite3.connect(PUBLISH_DATABASE,uri=True,timeout=2)) as published:
+        status=published.execute("""SELECT b.status,r.status,r.item_id FROM item_publish_batches b
+            JOIN item_publish_batch_rows r ON r.batch_id=b.id
+            WHERE b.user_id=? AND b.id=? AND b.total_count=1 AND r.cookie_id=?
+            AND (SELECT count(*) FROM item_publish_batch_rows x WHERE x.batch_id=b.id)=1""",
+            (uid,batch,target)).fetchone()
+    if not status or status[0]!='failed' or status[1]!='failed' or status[2]:
+        raise ValueError('仅可移除发布失败且未关联闲鱼商品的选品，请刷新状态')
+    conn.execute('INSERT OR IGNORE INTO selection_removed VALUES(?,?,?,?,?)',(uid,key,target,batch,int(time.time())))
+    conn.execute('UPDATE products SET imported=0 WHERE uid=? AND item=?',(uid,key))
+    conn.execute('UPDATE heat_entities SET watched=0 WHERE uid=? AND item=?',(uid,key))
+    return {'ok':True}
+
+
 def action(conn,uid,data):
     act=data.get('action')
+    if act=='remove_failed_product':
+        return remove_failed_product(conn,uid,data)
     if act=='account_nicknames':
         # 兼容旧版账号详情用备注覆盖昵称的情况，只读当前登录用户的已同步资料。
         with closing(sqlite3.connect(PUBLISH_DATABASE,uri=True,timeout=2)) as published:
             rows=published.execute('SELECT id,nickname FROM cookies WHERE user_id=?',(uid,))
             return {'nicknames':[{'id':str(key),'nickname':(name or '').strip()} for key,name in rows]}
+    if (act in ('bind','material_product','sitewide_product') or (act=='heat_watch' and data.get('selected'))) and isinstance(data.get('item'),str):
+        if conn.execute('SELECT 1 FROM selection_removed WHERE uid=? AND item=?',(uid,data['item'])).fetchone():
+            raise ValueError('该商品已从选品列表删除，请刷新')
     if act=='library':
         return explore.library(conn,uid,current_options(conn,uid),data.get('page',1))
     if act=='ignore':
@@ -533,6 +573,8 @@ def upsert(conn,uid,item,imported):
         body=excluded.body,imported=max(products.imported,excluded.imported)""",
         (uid,item['item_id'],json.dumps(item,ensure_ascii=False),int(imported),int(time.time())))
     if imported:
+        # 用户再次主动分享同一商品时恢复选品。重新采集或后台复查不能撤销用户的删除。
+        conn.execute('DELETE FROM selection_removed WHERE uid=? AND item=?',(uid,item['item_id']))
         heat_history.watch(conn,uid,item['item_id'],True,automatic=True)
 
 def save_board(conn, uid, metadata, items):
@@ -934,14 +976,24 @@ def worker():
         with db() as conn:
             conn.execute('UPDATE jobs SET state=?,message=? WHERE id=?',(status,message[:300],job['id']))
             conn.execute('DELETE FROM detail_cache WHERE checked<?',(int(time.time())-1800,))
-            conn.execute("DELETE FROM heat_samples WHERE uid=? AND at<?",(job['uid'],int(time.time())-30*heat_history.DAY))
+            heat_history.prune_samples(conn,job['uid'],int(time.time())-30*heat_history.DAY)
             conn.execute("DELETE FROM jobs WHERE uid=? AND id NOT IN (SELECT id FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 100) AND created<?",
                          (job['uid'],job['uid'],int(time.time())-86400))
+
+def encode_response(data):
+    # 本机代理上限为 2 MiB。大列表省去旧版的重复行，完整榜和所有窗口排序仍在。
+    payload=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
+    heat=data.get('heat_history') if isinstance(data,dict) else None
+    if len(payload)>2<<20 and heat and heat.get('history_ids') and 'rising_windows' in heat:
+        compact={k:v for k,v in heat.items() if k!='rising_windows'}
+        payload=json.dumps(dict(data,heat_history=compact),ensure_ascii=False,separators=(',',':')).encode()
+    return payload
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def answer(self,code,data):
-        payload=json.dumps(data,ensure_ascii=False).encode()
+        payload=encode_response(data)
         self.send_response(code);self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
     def serve(self):

@@ -95,8 +95,15 @@ function StrategyFields({form,onChange}:{form:Options;onChange:(options:Options)
    </label></div>;
 }
 
-// 发布记录按来源商品和目标账号显示，仅明确失败且可重试的记录开放重试。
-function PublicationAction({listing, disabled, pending, error, onSubmit, onRefresh}:{
+/** 只有整批已结束且未拿到目标商品 ID 的失败行可从选品中移除。 */
+function removableFailure(/* 当前目标账号绑定的发布记录。 */listing?:Listing):boolean {
+ return listing?.status==='failed'&&listing.row_status==='failed'&&!listing.target_item;
+}
+
+/** 来源和目标共同锁定发布批次，刷新、重试和移除分别处理。 */
+function PublicationAction({listing, disabled, pending, error, onSubmit, onRefresh, onRemove}:{
+ /** 用户确认后仅移除共用选品列表中的这一件来源商品。 */
+ onRemove:(/* 按服务器返回的来源、目标和批次再次验证。 */listing:Listing)=>void;
  /** 当前来源商品在所选目标账号的持久发布记录。 */
  listing?:Listing;
  /** 页面繁忙或目标账号缺失时禁用动作。 */
@@ -128,8 +135,12 @@ function PublicationAction({listing, disabled, pending, error, onSubmit, onRefre
    {message&&<span role="status" className={'break-words text-sm '+(failed?'text-red-700':completed?'text-emerald-700':'text-slate-600')}>{message}</span>}
    {error&&<span role="alert" className="text-sm text-red-700">{error}</span>}
    {listing?.target_item&&<a className="text-sm underline" href={'https://www.goofish.com/item?id='+encodeURIComponent(listing.target_item)} target="_blank" rel="noreferrer">查看闲鱼商品</a>}
+   <div className="flex flex-wrap items-center gap-2">
    {canSubmit?<button className={button} disabled={disabled} onClick={onSubmit}>{pending?'正在提交…':retry?(listing?.target_item?'重试本地处理':'重试发布'):listing?'继续发布':'一键发布'}</button>
     :listing&&!completed&&!active&&<button className={button} disabled={disabled} onClick={onRefresh}>刷新状态</button>}
+   {listing&&removableFailure(listing)&&<button type="button" disabled={disabled} className={button+' text-red-700'}
+    onClick={/* 从当前行取得原批次，不读取切换账号后的新选择。 */()=>onRemove(listing)}>删除</button>}
+   </div>
  </div>
 }
 
@@ -277,6 +288,15 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
      publishLock.current=false;setPublishing('');
    }
  }
+ /** 二次确认后更新云端选品列表，刷新跨页签的数量和实测记录。 */
+ function removeFailed(/* 操作使用点击时的发布关联，服务器复核最新状态。 */listing:Listing){
+   if(busy||publishLock.current)return;
+   if(!window.confirm('从所有账号共用的选品列表删除这件商品？将同时移出采集热度榜、历史采集、已导入、近期升温和重点观察。闲鱼商品和发布记录会保留。'))return;
+   void perform(/* 仅提交本地选品操作，不调用闲鱼发布接口。 */async()=>{
+     await post('remove_failed_product',{item:listing.item,target:listing.target,batch:listing.batch});
+     setMessage('已从选品列表删除');
+   });
+ }
  /** 与每行的已发布标记复用同一判定，只统计当前目标账号。 */
  const publishedItems=new Set((board?.listings??[])
   .filter(/* 其他账号发布过的来源仍可在当前账号发布。 */listing=>listing.target===target&&isPublished(listing))
@@ -291,7 +311,7 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
    const listing=board?.listings.find(/* 当前关联同时匹配来源商品与目标账号。 */row=>row.item===item&&row.target===target);
    /** 提交状态和错误提示按目标账号及来源商品隔离。 */
    const key=target+'/'+item;
-   return <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||!!publishing}
+   return <PublicationAction onRemove={removeFailed} listing={listing} pending={publishing===key} disabled={!target||busy||!!publishing}
     error={publishError.key===key?publishError.text:undefined}
     onRefresh={/* 刷新已有批次的状态，失败只显示在当前商品。 */()=>void load().catch(/* 当前商品发布状态读取失败的原因。 */cause=>setPublishError({key,text:String(cause)}))}
     onSubmit={/* 从本地已保存详情取得发布字段，沿用原批次与重试流程。 */()=>void post('material_product',{item}).then(/* 当前商品详情用于本次目标账号的发布。 */result=>publish(result.product as Product,listing,source,rank)).catch(/* 详情读取失败只影响当前商品。 */cause=>setPublishError({key,text:String(cause)}))}/>;
@@ -439,7 +459,7 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
    </div>}
    {tab==='global'&&board.jobs.find(j=>j.kind==='sitewide')&&<p className="mt-2 text-sm text-slate-600">最近定时选品 · {board.jobs.find(j=>j.kind==='sitewide')?.message||'等待完成'}</p>}
    {tab==='ranked'?<SampleHistory refreshKey={[
-    board.sample_job?.id,board.sample_job?.state,board.heat_history?.review?.created,
+    board.history_total,board.sample_job?.id,board.sample_job?.state,board.heat_history?.review?.created,
     board.heat_history?.review?.state,board.heat_history?.review?.message,
    ].join('/')} read={post}
      renderAction={/* 当前页的全局序号。 */(item,rank)=>savedActions(item,'history',rank)}/>:
@@ -465,10 +485,10 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
        if(tab==='global'&&selected)void perform(async()=>{await post('sitewide_product',{item:p.item_id});await post('heat_watch',{item:p.item_id,selected})});
        else watchItem(p.item_id,selected);
      }}>{board.heat_history.watched.includes(p.item_id)?'移出观察':'加入观察'}</button>}
-   <PublicationAction listing={listing} pending={publishing===key} disabled={!target||busy||Boolean(publishing)}
+   <PublicationAction onRemove={removeFailed} listing={listing} pending={publishing===key} disabled={!target||busy||Boolean(publishing)}
     error={publishError.key===key?publishError.text:undefined} onSubmit={()=>tab==='global'&&!listing?void post('sitewide_product',{item:p.item_id}).then(r=>publish(r.product as Product,listing,'global',rank)).catch(cause=>setPublishError({key,text:String(cause)})):void publish(p,listing,tab,rank)}
     onRefresh={()=>void load().catch(cause=>setPublishError({key,text:String(cause)}))}/>
-   {tab==='imports'&&<button type="button" className="rounded-lg px-3 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50"
+   {tab==='imports'&&!removableFailure(listing)&&<button type="button" className="rounded-lg px-3 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50"
     disabled={busy||Boolean(publishing)} onClick={()=>{
      if(window.confirm('从分享导入列表删除「'+p.title+'」？'))
        void perform(async()=>{await post('delete_import',{item:p.item_id});setMessage('已删除导入记录')});

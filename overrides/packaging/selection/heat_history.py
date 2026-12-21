@@ -218,13 +218,63 @@ def values(samples, days, now):
             result[metric] = {'delta':latest[metric]-previous[metric],'from':previous['at'],'to':at}
     return result
 
+def prune_samples(conn, uid, cutoff):
+    # 普通快照保留三十天。每项指标另保留入库后首个有效值和最后一次实测，随商品一起清理。
+    conn.execute("""WITH anchors AS (
+        SELECT s.item, min(s.at) FILTER(WHERE s.want_count IS NOT NULL) AS w,
+            min(s.at) FILTER(WHERE s.collect_count IS NOT NULL) AS c,
+            min(s.at) FILTER(WHERE s.browse_count IS NOT NULL) AS b, max(s.at) AS last
+        FROM heat_samples s LEFT JOIN products p USING(uid,item)
+        LEFT JOIN collection_history h USING(uid,item)
+        WHERE s.uid=?1 AND s.at>=coalesce(p.collected_at,nullif(h.first_seen,0))
+        GROUP BY s.item)
+        DELETE FROM heat_samples AS s WHERE s.uid=?1 AND s.at<?2 AND NOT EXISTS
+          (SELECT 1 FROM anchors a WHERE a.item=s.item AND s.at IN (a.w,a.c,a.b,a.last))""",
+        (uid,cutoff))
+
+
+def entry_window(conn, uid, now, entities, visible, metric):
+    # 与固定窗口共享商品元数据。每项从入库后第一次有效实测起算，缺失值不能当成零。
+    known = {e['item']:e for e in entities if e['collected_at']}
+    first, latest = {}, {}
+    for sample in conn.execute("""SELECT item,at,want_count,collect_count,browse_count
+            FROM heat_samples WHERE uid=? AND at<=? ORDER BY item,at""",(uid,now)):
+        key = sample['item']
+        if key not in known or sample['at'] < known[key]['collected_at']:
+            continue
+        latest[key] = sample
+        start = first.setdefault(key,{})
+        for name in HEAT_METRICS:
+            if name not in start and sample[name] is not None:
+                start[name] = sample
+    rows = []
+    for e in entities:
+        key = e['item']
+        end = latest.get(key)
+        change = {}
+        row = dict(item=key,change=change)
+        if end is not None:
+            row.update(at=end['at'],counts={name:end[name] for name in HEAT_METRICS})
+            for name, start in first[key].items():
+                if e['available'] and end[name] is not None and start['at'] < end['at']:
+                    change[name] = {'from':start['at'],'to':end['at'],'delta':end[name]-start[name]}
+        rows.append(row)
+    # 跨度由实际入库时间决定，只按主指标的净增排名，缺失基线放在末尾。
+    rows.sort(key=lambda r:(metric not in r['change'],-r['change'].get(metric,{}).get('delta',0),r['item']))
+    listed = [r for r in rows if r['item'] in visible]
+    counts = dict(total=len(listed),comparable=sum(metric in r['change'] for r in listed),
+                  rising=sum(r['change'].get(metric,{}).get('delta',0)>0 for r in listed))
+    return rows, [r['item'] for r in listed], counts
+
+
 def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
     entities = conn.execute("""SELECT e.*,coalesce(m.price,json_extract(p.body,'$.price')) AS price,
         coalesce(m.evidence,json_extract(p.body,'$.description')) AS evidence,p.item AS stored,p.body AS detail,p.imported,
         CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at,h.item AS historical FROM heat_entities e
         LEFT JOIN heat_materials m ON m.uid=e.uid AND m.item=e.item
         LEFT JOIN products p ON p.uid=e.uid AND p.item=e.item
-        LEFT JOIN sample_visible_history h ON h.uid=e.uid AND h.item=e.item WHERE e.uid=?""",(uid,)).fetchall()
+        LEFT JOIN sample_visible_history h ON h.uid=e.uid AND h.item=e.item WHERE e.uid=?
+        AND NOT EXISTS(SELECT 1 FROM selection_removed x WHERE x.uid=e.uid AND x.item=e.item)""",(uid,)).fetchall()
     # 早期导入或无热度的归档可能还没有观测实体，按用户和商品补齐展示行。
     entities.extend(conn.execute("""SELECT p.item,json_extract(p.body,'$.title') AS title,
         json_extract(p.body,'$.seller') AS seller,json_extract(p.body,'$.seller_id') AS seller_id,
@@ -278,9 +328,10 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
                                   if row['item'] in eligible and row['change'].get(metric,{}).get('delta',0)>0]
         window_counts[str(days)]=dict(total=len(historical),comparable=sum(metric in row['change'] for row in historical),
                                      rising=sum(row['change'].get(metric,{}).get('delta',0)>0 for row in historical))
+    entry_rows, history_ids['entry'], window_counts['entry'] = entry_window(conn,uid,now,entities,visible,metric)
     cfg = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
     last = conn.execute("SELECT state,message,created,json_extract(args,'$.pause_requested') AS pause_requested FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
-    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),watch_limit=LIMIT,windows=windows,history_ids=history_ids,rising_windows=rising_windows,window_counts=window_counts,metric=metric,directions=directions.board(materials,lower,upper),
+    return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),watch_limit=LIMIT,windows=windows,entry_rows=entry_rows,history_ids=history_ids,rising_windows=rising_windows,window_counts=window_counts,metric=metric,directions=directions.board(materials,lower,upper),
                 review_count=conn.execute("""SELECT count(*) FROM (SELECT item FROM sample_visible_history WHERE uid=?
                     UNION SELECT item FROM products WHERE uid=?1 AND imported=1)""",(uid,)).fetchone()[0],
                 progress=progress, pending=sum(r['result']!='complete' for r in progress.values()),

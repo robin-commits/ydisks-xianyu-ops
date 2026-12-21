@@ -662,3 +662,45 @@ it('切换发布账号后在近期升温和已导入之间保持选择',/* 精�
  expect((screen.getByRole('combobox',{name:'采集账号'}) as HTMLSelectElement).value).toBe('456');
  expect(api.post).not.toHaveBeenCalled();
 });
+
+/** 删除失败的来源是选品操作，不能触发闲鱼发布、刷新重试或仅取消分享导入。 */
+it('结果未知时先确认再从共用选品中删除，更新列表和计数',async()=>{
+ cleanup();api.post.mockReset();
+ /** 来源在三个视图中共用同一批次。 */
+ const item='1234567';
+ /** 用户操作时的目标账号、批次及服务器失败状态。 */
+ const listing={item,target:'123',batch:'batch_old',status:'failed',row_status:'failed',failure_kind:'uncertain_remote',error_message:'请核对闲鱼商品列表'};
+ /** 导入和升温列表的商品共用同一来源。 */
+ const product={item_id:item,title:'测试商品',images:[],price:'1',seller:'卖家',url:'/',seller_url:'/'};
+ /** 截图中的本地详情已在近期升温出现。 */
+ const trend={...product,item,change:{},counts:{},samples:1,available:true,rising_sellers:0,at:1700000000};
+ /** 发布失败不改变热度指标或历史计数。 */
+ const board={options:{minimum:'0.5',maximum:'5',sort:'want_count',weekdays:[],at:'09:00'},
+  schedules:[],jobs:[],history_total:1,ranked:[],imports:[product],listings:[listing],
+  heat_history:{enabled:true,watched:[],windows:{'1':[trend]},history_ids:{'1':[item]}}};
+ api.get.mockResolvedValue(board);
+ api.post.mockImplementation(/* 模拟服务端成功移除选品，保留发布记录。 */async()=>{
+  api.get.mockResolvedValue({...board,imports:[],history_total:0,heat_history:{...board.heat_history,windows:{'1':[]},history_ids:{'1':[]}}});
+  return {ok:true};
+ });
+ /** 第一次取消，第二次确认。 */
+ const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+ try{
+  render(<Selection/>);
+  fireEvent.click(await screen.findByRole('button',{name:'已导入 1'}));
+  expect(await screen.findAllByRole('button',{name:'删除'})).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button',{name:'近期升温'}));
+  fireEvent.click(await screen.findByRole('button',{name:'删除'}));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('所有账号共用'));
+  expect(screen.queryByRole('button',{name:'重试发布'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'删除'}));
+  await screen.findByRole('button',{name:'历史采集 0'});
+  expect(screen.getByRole('button',{name:'已导入 0'})).toBeTruthy();
+  expect(screen.queryByText('测试商品')).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith('/api/v1/selection',expect.objectContaining({body:{action:'remove_failed_product',item,target:'123',batch:'batch_old'}}));
+  expect(startItemPublishBatch).not.toHaveBeenCalled();
+  expect(retryFailedItemPublishBatch).not.toHaveBeenCalled();
+ }finally{confirm.mockRestore();cleanup()}
+});

@@ -69,6 +69,8 @@ export type HeatHistory = {
  }>;
  /** 各窗口合格历史记录与分享导入商品去重后的排序 ID，共用 windows 中的快照。 */
  history_ids?:Record<string,string[]>;
+ /** 入库累计变化按主指标排序，标题和图片复用日窗口的同一商品。 */
+ entry_rows?:Array<Pick<Row,'item'|'change'> & Partial<Pick<Row,'at'|'counts'>>>;
  /** 旧服务仅返回正增长记录。 */
  rising_windows?:Record<string,Row[]>;
  /** 各窗口的展示总数、可比较数和正增长数。 */
@@ -147,15 +149,18 @@ function comparisonPeriods(/* 当前所选窗口内各指标的净增与时间�
  return periods;
 }
 
-/** 按实际整秒拆分时长，保留跨天累计小时和余下分秒。 */
-function comparisonDuration(/* 两次实际观测相隔的秒数。 */seconds:number):string{
+/** 固定窗口沿用总小时数，入库跨度较长时按整天和余下时分秒展示。 */
+function comparisonDuration(/* 两次实际观测相隔的秒数。 */seconds:number,/* 累计窗口单独显示完整天数。 */sinceEntry:boolean):string{
  /** 小时与分钟均取完整单位，剩余秒数单独展示。 */
  const hours=Math.floor(seconds/3600);
  /** 扣除完整小时后的整分钟。 */
  const minutes=Math.floor(seconds%3600/60);
  /** 省去零值单位，避免把整小时显示为多段。 */
  const parts:string[]=[];
- if(hours)parts.push(hours+' 小时');
+ /** 固定窗口不拆分整天，便于直接与所选小时数对照。 */
+ const days=sinceEntry?Math.floor(hours/24):0;
+ if(days)parts.push(days+' 天');
+ if(hours-days*24)parts.push((hours-days*24)+' 小时');
  if(minutes)parts.push(minutes+' 分钟');
  if(seconds%60)parts.push(seconds%60+' 秒');
  return parts.join(' ');
@@ -173,10 +178,20 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
  const [page,setPage]=useState(1);
  /** 旧服务缺少升温结果字段时，也只接受所选指标真实净增为正的快照。 */
  const metric=history.metric??'want_count';
- /** 包含无可比基线商品的全部历史记录。 */
- const allRows=history.windows[days]??[];
+ /** 只有固定窗口才检查时长上限和短期标签。 */
+ const sinceEntry=days==='entry';
+ /** 累计窗口共用基础信息，避免每次轮询再传一份完整的商品资料。 */
+ const baseRows=history.windows[sinceEntry?'1':days]??[];
+ /** 按来源 ID 合并，防止排序不同导致读数套到另一件商品上。 */
+ const baseById=new Map(baseRows.map(/* 固定窗口的商品详情。 */row=>[row.item,row]));
+ /** 旧服务尚未提供累计变化时，绝不把近一天的净增显示在累计窗口。 */
+ const allRows=sinceEntry?(history.entry_rows??[]).flatMap(/* 入库至今的实际起止时间和累计值。 */entry=>{
+  /** 来自同一次响应的基础快照。 */
+  const base=baseById.get(entry.item);
+  return base?[{...base,...entry}]:[];
+ }):baseRows;
  /** 优先使用服务端合格升温结果，兼容旧服务的真实净增字段。 */
- const byId=new Map(allRows.map(/* 排序 ID 引用同窗口中的快照。 */row=>[row.item,row]));
+ const byId=sinceEntry?new Map(allRows.map(/* 入库排序 ID 对应本窗口的真实变化。 */row=>[row.item,row])):baseById;
  /** 优先使用完整历史排序，旧服务仍按其可用范围显示。 */
  const historical=history.history_ids?.[days]?.flatMap(/* 跳过已不在当前快照中的商品。 */id=>byId.get(id)??[])??history.rising_windows?.[days]??allRows.filter(/* 本地快照只接受真实正增长。 */row=>(row.change[metric]?.delta??0)>0);
  /** 观察名单保留全部状态，分页前将已导入未发布商品稳定前置，组内沿用服务端顺序。 */
@@ -208,7 +223,7 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
   <div className="flex flex-wrap items-center justify-between gap-3">
    <div className="flex flex-wrap gap-2" aria-label="增量对比时间">
     {/* 窗口键和文案共同确定比较区间，切换只更新本地视图。 */}
-    {Object.entries({'1':'近 24 小时','3':'近 3 天','7':'近 7 天'}).map(/* 窗口键绑定对应的时间文案。 */([key,label])=><button key={key} type="button" aria-pressed={days===key}
+    {Object.entries({'1':'近 24 小时','3':'近 3 天','7':'近 7 天',...(history.entry_rows?{entry:'入库至今'}:{})}).map(/* 窗口键绑定对应的时间文案。 */([key,label])=><button key={key} type="button" aria-pressed={days===key}
      className={control+(days===key?' border-slate-700 font-semibold':'')} onClick={/* 切换窗口后回到第一页。 */()=>{setDays(key);setPage(1)}}>{label}</button>)}
    </div>
    <div className="flex flex-wrap items-center gap-4">
@@ -222,25 +237,26 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
    <button type="button" className={control} disabled={busy||reviewBusy||readPaused||!!running||!(history.review_count??history.watched.length)} onClick={onReview}>{running?'复查进行中…':'复查一次'}</button>
   </div>
   {running&&!!review?.pause_requested&&<p className="text-xs text-slate-500">当前批次结果保存后暂停后续读取。</p>}
-  {!!history.pending&&<p className="text-xs text-amber-700">{running?'待处理':'下次优先补查'} {history.pending} 件 · 完整跨度优先，短期变化单独排序</p>}
+  {!!history.pending&&<p className="text-xs text-amber-700">{running?'待处理':'下次优先补查'} {history.pending} 件{!sinceEntry&&' · 完整跨度优先，短期变化单独排序'}</p>}
   {review&&<p className="text-xs text-slate-600" role="status">最近复查提交时间　<strong>{clock.format(review.created*1000)}</strong>　{review.message||(running?'已入队或正在核验':'已完成')}</p>}
   {onlyWatched?<p className="text-xs text-slate-500">重点观察{onlyUnpublished?'中未发布':''}共 {rows.length} 件，包含零增长、负增长和暂无可比数据的商品。</p>:
-   coverage&&<p className="text-xs text-slate-500">历史采集与已导入{onlyUnpublished?'中未发布':''}共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。净增按下方对比起点和终点计算。</p>}
+   coverage&&<p className="text-xs text-slate-500">历史采集与已导入{onlyUnpublished?'中未发布':''}共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。{sinceEntry?'净增从入库后各项首次有效读数算到最近一次读数。':'净增按下方对比起点和终点计算。'}</p>}
   {!rows.length?<p className="py-5 text-sm text-slate-500">{onlyUnpublished?'当前筛选条件下暂无未发布商品。':onlyWatched?'暂无重点观察商品。':'暂无符合采集条件的历史商品或已导入商品。'}</p>:
    <ul className="mt-3 divide-y">{/* 每页保持真实净增排序，序号在分页间连续。 */}{pageRows.map(/* 商品和页内下标共同确定行内容与序号。 */(row,index)=>{
     /** 当前商品的观察关系由完整服务端快照派生。 */
     const watched=history.watched.includes(row.item);
     /** 实际对比区间只依赖商品读数，后续任务排队时仍显示原区间。 */
     const changes={...row.change};
-    for(const key of metrics){
+    for(const key /* 分别验证每项的两个实际读数。 */ of metrics){
+     /** 固定窗口限制实际跨度，累计窗口禁止使用早于入库的样本。 */
      const value=changes[key];
-     if(value && (value.to<=value.from || value.to-value.from>Number(days)*86400+7200)) delete changes[key];
+     if(value && (value.to<=value.from || (sinceEntry?!row.collected_at||value.from<row.collected_at:value.to-value.from>Number(days)*86400+7200))) delete changes[key];
     }
     const periods=comparisonPeriods(changes);
     /** 没有可比区间时也可展示最近取得指标的时间。 */
     const result=history.progress?.[row.item];
     /** 只有确实取得过读数时才使用商品快照时间，旧版数据回退到有效复查时间。 */
-    const latest=row.samples>0?row.at:result?.recorded;
+    const latest=row.samples>0||(sinceEntry&&row.at!=null)?row.at:result?.recorded;
     return <li key={row.item} className="flex flex-wrap items-center gap-3 py-3">
      <span className="min-w-5 text-sm font-semibold tabular-nums" aria-label={'第 '+((currentPage-1)*pageSize+index+1)+' 条'}>{(currentPage-1)*pageSize+index+1}</span>
      {row.images?.[0]&&<img src={row.images[0]} loading="lazy" referrerPolicy="no-referrer" className="h-14 w-14 rounded object-cover" alt=""/>}
@@ -262,12 +278,12 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
         {periods.length>1&&<span className="font-medium text-slate-700">{period.names.join('、')}</span>}
         <span>对比起点 <strong className="text-slate-800">{clock.format(period.from*1000)}</strong></span>
         <span>对比终点 <strong className="text-slate-800">{clock.format(period.to*1000)}</strong></span>
-        <span>对比跨度 <strong className="text-slate-800">{comparisonDuration(seconds)}</strong></span>
-        {seconds<Number(days)*86400-7200&&<span className="text-amber-700">短期变化</span>}
+        <span>对比跨度 <strong className="text-slate-800">{comparisonDuration(seconds,sinceEntry)}</strong></span>
+        {!sinceEntry&&seconds<Number(days)*86400-7200&&<span className="text-amber-700">短期变化</span>}
        </div>;
       })}
       <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs text-slate-500">
-       <span>入库时间（不参与净增计算） <strong className="text-slate-800">{row.collected_at?clock.format(row.collected_at*1000):'—'}</strong></span>
+       {(!sinceEntry||!periods.length||periods.some(/* 首读晚于入库时单列真实入库时间。 */period=>period.from!==row.collected_at))&&<span>{sinceEntry?'入库时间':'入库时间（不参与净增计算）'} <strong className="text-slate-800">{row.collected_at?clock.format(row.collected_at*1000):'—'}</strong></span>}
        {!periods.length&&latest!=null&&<span>最新读数 <strong className="text-slate-800">{clock.format(latest*1000)}</strong></span>}
        {result&&result.result!=='complete'&&<span className="text-amber-700">{result.result==='pending'?'待复查':result.result==='partial'?'指标待补齐':'未取得有效读数'}</span>}
       </div>

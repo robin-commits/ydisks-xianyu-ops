@@ -28,9 +28,13 @@ CREATE TABLE IF NOT EXISTS collection_history(
 CREATE TABLE IF NOT EXISTS sample_duplicates(
  uid INTEGER NOT NULL,item TEXT NOT NULL,original TEXT NOT NULL,seen INTEGER NOT NULL,
  PRIMARY KEY(uid,item));
+CREATE TABLE IF NOT EXISTS selection_removed(
+ uid INTEGER NOT NULL,item TEXT NOT NULL,target TEXT NOT NULL,batch TEXT NOT NULL,at INTEGER NOT NULL,
+ PRIMARY KEY(uid,item));
 CREATE VIEW IF NOT EXISTS sample_visible_history AS
  SELECT h.* FROM collection_history h WHERE NOT EXISTS
- (SELECT 1 FROM sample_duplicates d WHERE d.uid=h.uid AND d.item=h.item);
+ (SELECT 1 FROM sample_duplicates d WHERE d.uid=h.uid AND d.item=h.item)
+ AND NOT EXISTS (SELECT 1 FROM selection_removed r WHERE r.uid=h.uid AND r.item=h.item);
 CREATE INDEX IF NOT EXISTS collection_history_recent ON collection_history(uid,at DESC,item);
 """
 RECHECK_AFTER = 6 * 3600
@@ -67,6 +71,7 @@ def detail_plan(conn, uid, cards, opts, now):
     # 数据按用户合并。复查负责已保存的商品，未取到详情的卡片下次仍可尝试。
     known = {r[0] for r in conn.execute("""SELECT item FROM collection_history WHERE uid=?1
         UNION SELECT item FROM selection_origins WHERE uid=?1
+        UNION SELECT item FROM selection_removed WHERE uid=?1
         UNION SELECT item FROM products WHERE uid=?1 AND imported=1""", (uid,))}
     archived = resource_match.inventory(conn, uid, titles_only=True).titles
     rejected = dict(conn.execute("""SELECT item,fingerprint FROM sample_recent

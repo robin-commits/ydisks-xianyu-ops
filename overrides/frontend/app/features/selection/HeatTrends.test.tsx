@@ -294,3 +294,47 @@ it('仅看未发布先筛选再分页，随窗口和发布结果更新，可叠�
  expect(props.onReview).not.toHaveBeenCalled();
  expect(props.onWatch).not.toHaveBeenCalled();
 });
+
+/** 累计榜复用同一来源的元数据，缺少记录时不能误用日增。 */
+it('入库至今按实测累计净增排序，保留筛选和每日独立起点',()=>{
+ /** 两条来源在日榜与累计榜顺序相反。 */
+ const day=[row(100001,9),row(100002,1)];
+ /** 入库超过三十天，仍应展示真实跨度。 */
+ const from=1700000000,to=from+41*86400;
+ /** 旧的已发布来源应能被未发布筛选排除。 */
+ const history:HeatHistory={enabled:false,watched:['100001'],windows:{'1':day},
+  history_ids:{'1':['100001','100002'],entry:['100002','100001']},
+  entry_rows:[{item:'100002',change:{want_count:{delta:60,from,to}}},
+   {item:'100001',at:to,counts:{want_count:132},change:{want_count:{delta:36,from,to},
+    collect_count:{delta:12,from:from+1000,to},browse_count:{delta:449,from,to}}}]};
+ render(<HeatTrends history={history} busy={false} publishedItems={new Set(['100002'])} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
+ expect(screen.getByText('+9')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'入库至今'}));
+ expect(screen.getAllByRole('listitem')[0].textContent).toContain('资源 100002');
+ fireEvent.click(screen.getByLabelText('仅看未发布'));
+ expect(screen.queryByText('+60')).toBeNull();
+ expect(screen.getByText('+36')).toBeTruthy();
+ expect(screen.getByText('+12')).toBeTruthy();
+ expect(screen.getByText('+449')).toBeTruthy();
+ expect(screen.getByText('累计 132')).toBeTruthy();
+ expect(screen.getByText('41 天')).toBeTruthy();
+ expect(screen.queryByText('短期变化')).toBeNull();
+ expect(screen.queryByText('入库时间（不参与净增计算）')).toBeNull();
+ fireEvent.click(screen.getByRole('checkbox',{name:/仅看重点观察/}));
+ expect(screen.getAllByRole('listitem')).toHaveLength(1);
+ fireEvent.click(screen.getByRole('button',{name:'近 24 小时'}));
+ expect(screen.getByText('+9')).toBeTruthy();
+ expect(screen.queryByText('+36')).toBeNull();
+});
+
+/** 读数晚于入库或只有一条时，保留实测时间和缺失提示。 */
+it('累计窗口拒绝早于入库的对比，缺少快照时不显示其他商品',()=>{
+ /** 模拟旧库中入库前的历史样本。 */
+ const history:HeatHistory={enabled:true,watched:[],windows:{'1':[row(100001)]},
+  history_ids:{entry:['100001','100002']},entry_rows:[{item:'100001',change:row(100001,20).change},{item:'100002',change:{}}]};
+ render(<HeatTrends history={history} busy={false} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'入库至今'}));
+ expect(screen.getAllByRole('listitem')).toHaveLength(1);
+ expect(screen.queryByText('+20')).toBeNull();
+ expect(screen.getAllByText('数据不足')).toHaveLength(3);
+});
