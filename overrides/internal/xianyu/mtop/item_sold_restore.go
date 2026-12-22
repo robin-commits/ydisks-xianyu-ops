@@ -6,9 +6,15 @@ import (
 	"sync/atomic"
 )
 
-// SoldOutDetail 要求同一商品明确下架、规格库存均为零，不能将缺字段或解析失败误当成售罄。
+// SoldOutDetail 仅用于已在卖家目录确认售出的原商品。编辑详情可能返回 1 或 -2，
+// 两者都必须有明确的零库存。状态码本身不能证明下架原因。
 func SoldOutDetail(d *ItemEditDetail, id string) bool {
-	if d == nil || id == "" || d.ItemID != id || strings.TrimSpace(d.Status) != "-2" || d.Quantity != 0 {
+	if d == nil || id == "" || d.ItemID != id || d.Quantity != 0 {
+		return false
+	}
+	switch strings.TrimSpace(d.Status) {
+	case "1", "-2":
+	default:
 		return false
 	}
 	if !d.MultiSpec {

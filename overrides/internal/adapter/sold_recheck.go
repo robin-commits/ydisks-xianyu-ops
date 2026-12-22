@@ -3,6 +3,8 @@ package adapter
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strconv"
 	"time"
 
 	items "xianyu-go/internal/application/items"
@@ -58,7 +60,12 @@ func checkSoldItem(ctx context.Context, c soldPlatform, value, id string, guard 
 	if detail.UpdatedCookies != "" {
 		current = detail.UpdatedCookies
 	}
-	if !mtop.SoldOutDetail(detail, id) {
+	// eligible 仅表示详情满足要求，正式提交前仍需第二次确认下架原因。
+	eligible := mtop.SoldOutDetail(detail, id)
+	// code、parseErr 将诊断信息限制为状态数字，不记录商品、账号或原始响应。
+	code, parseErr := strconv.ParseInt(detail.Status, 10, 16)
+	slog.InfoContext(ctx, "售出复查编辑详情", "status_code", code, "numeric_status", parseErr == nil, "stock", detail.Quantity, "multi", detail.MultiSpec, "eligible", eligible)
+	if !eligible {
 		if detail.Status == "0" {
 			return "wait", current, nil
 		}
@@ -156,11 +163,13 @@ func (p *ItemPublishPort) RunSoldCheck(ctx context.Context) (bool, error) {
 	status, block := p.reviewSale(ctx, job)
 	// now、due 是当前时间及允许的下次检查时间，单位秒。
 	now, due := time.Now().Unix(), int64(0)
-	if status == "wait" {
+	// 目录与详情可能异步更新。只对未写入的等待和详情冲突保留后续时间点。
+	if status == "wait" || status == "status_conflict" {
 		due = items.NextSoldCheck(job.Paid, now, job.Step)
-		status = "no_sale_signal"
 		if due != 0 {
 			status = "pending"
+		} else if status == "wait" {
+			status = "no_sale_signal"
 		}
 	}
 	// save、cancel 仅为已领取任务落库留出短暂关闭窗口，不再请求平台。
