@@ -134,7 +134,7 @@ def setup():
         if conn.execute('PRAGMA user_version').fetchone()[0] == 4:
             conn.execute('PRAGMA user_version=5')
         if conn.execute('PRAGMA user_version').fetchone()[0] == 5:
-            sample_board.migrate(conn)
+            sample_board.migrate(conn,protected_history)
             conn.execute('PRAGMA user_version=6')
         if conn.execute('PRAGMA user_version').fetchone()[0] == 6:
             conn.execute('PRAGMA user_version=7')
@@ -168,10 +168,10 @@ def setup():
             conn.execute('PRAGMA user_version=14')
         if conn.execute('PRAGMA user_version').fetchone()[0] == 14:
             for (uid,) in conn.execute('SELECT DISTINCT uid FROM collection_history WHERE current=1').fetchall():
-                sample_board.reconcile_current(conn,uid,current_options(conn,uid))
+                sample_board.reconcile_current(conn,uid,current_options(conn,uid),protected_history)
             conn.execute('PRAGMA user_version=15')
         for (uid,) in conn.execute('SELECT DISTINCT uid FROM collection_history').fetchall():
-            sample_board.prune_history(conn,uid,int(time.time()))
+            sample_board.prune_history(conn,uid,int(time.time()),protected_history)
 
 
 def save_legacy_schedule(conn, uid, options):
@@ -251,6 +251,16 @@ def listing_results(conn, uid):
         if result and result['cookie_id'] == entry['target']:
             entry.update(result)
     return listings
+
+
+def protected_history(conn, uid):
+    """任一同用户、同目标账号的单商品批次成功即保护来源，明确失败的记录仍按原规则处理。"""
+    try:
+        linked = listing_results(conn, uid)
+    except sqlite3.Error:
+        # 发布库临时不可用时只暂缓清理有关联的来源，下次清理再次核对。
+        return {row[0] for row in conn.execute('SELECT item FROM listings WHERE uid=?', (uid,))}
+    return {row['item'] for row in linked if row.get('row_status') == 'success' and row.get('target_item')}
 
 
 def state(conn,uid,page=1):
@@ -562,14 +572,14 @@ def store_reading(conn,uid,item,at,source,opts,imported=False,current=False):
             if archived:
                 sample_board.record(conn,uid,item,at,source,cloud_delivery_evidence(item),False)
             return bool(heat_history.observe(conn,uid,item,at,'import' if imported or (existing and existing[0]) else 'detail'))
-        sample_board.discard(conn,uid,item['item_id'])
+        sample_board.discard(conn,uid,item['item_id'],protected_history)
         return False
     upsert(conn,uid,item,imported)
     sample_board.record(conn,uid,item,at,source,evidence,current)
     observed=bool(heat_history.observe(conn,uid,item,at,'detail'))
     # 首页采集在全批写完后统一裁剪，以免本轮尚待更新的历史项被提前淘汰。
     if not current:
-        sample_board.prune_history(conn,uid,at)
+        sample_board.prune_history(conn,uid,at,protected_history)
     return observed
 
 
@@ -852,7 +862,7 @@ def collect_sample(uid,opts,account=None):
                 source=origins[item['item_id']]
                 store_reading(conn,uid,item,captured,source,opts,current=True)
                 conn.execute('INSERT OR IGNORE INTO selection_origins VALUES(?,?,?,?)',(uid,item['item_id'],source,captured))
-            sample_board.prune_history(conn,uid,captured)
+            sample_board.prune_history(conn,uid,captured,protected_history)
         if stop and stop!='本次采集详情读取超时':
             conn.execute('INSERT OR REPLACE INTO sample_holds VALUES(?,?)',(uid,stop))
         else:

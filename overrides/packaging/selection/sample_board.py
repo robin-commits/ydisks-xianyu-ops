@@ -162,7 +162,7 @@ def distinct_details(conn, uid, opts, items, *, upgrading=False):
         yield item, original
 
 
-def reconcile_current(conn, uid, opts):
+def reconcile_current(conn, uid, opts, protected_history):
     """仅标记升级前本轮的重发链接，保留原始记录、上架关系及观测。"""
     items = [json.loads(r[0]) for r in conn.execute("""
         SELECT p.body FROM sample_visible_history h JOIN products p USING(uid,item)
@@ -171,9 +171,10 @@ def reconcile_current(conn, uid, opts):
         return
     row = conn.execute('SELECT seen FROM sample_status WHERE uid=?', (uid,)).fetchone()
     seen = row[0] if row else 0
+    protected = protected_history(conn, uid)
     duplicates = [(uid, item['item_id'], original, seen)
                   for item, original in distinct_details(conn, uid, opts, items, upgrading=True)
-                  if original and original != item['item_id']]
+                  if original and original != item['item_id'] and item['item_id'] not in protected]
     if duplicates:
         conn.executemany('INSERT INTO sample_duplicates VALUES(?,?,?,?)', duplicates)
         result = board(conn, uid, opts)
@@ -260,7 +261,7 @@ def restore_history(conn):
             WHERE uid=?1 AND item=?2 AND source='detail' AND at>0) WHERE uid=?1 AND item=?2""",(uid,key))
 
 
-def prune_history(conn, uid, now):
+def prune_history(conn, uid, now, protected_history):
     total=conn.execute('SELECT count(*) FROM collection_history WHERE uid=? AND current=0',(uid,)).fetchone()[0]
     if total <= HISTORY_LIMIT:
         return
@@ -281,7 +282,11 @@ def prune_history(conn, uid, now):
                          key=lambda s:abs(s[0]-(latest[0]-7*86400)),default=None)
             growth.append(max(0,latest[column]-baseline[column]) if baseline else 0)
         return (-watched,int(duplicate is not None),-int(first_seen>=now-7*86400),*(-value for value in growth),-last_seen,key)
+    # 先按原策略截取淘汰候选，已发布的额外保留，不挤掉其他商品。
+    protected = protected_history(conn, uid)
     for key,*_ in sorted(rows,key=priority)[HISTORY_LIMIT:]:
+        if key in protected:
+            continue
         conn.execute('DELETE FROM collection_history WHERE uid=? AND item=?',(uid,key))
         keep=conn.execute("""SELECT 1 FROM products WHERE uid=?1 AND item=?2 AND imported=1
             UNION ALL SELECT 1 FROM listings WHERE uid=?1 AND item=?2
@@ -291,7 +296,11 @@ def prune_history(conn, uid, now):
                 conn.execute(f'DELETE FROM {table} WHERE uid=? AND item=?',(uid,key))
 
 
-def discard(conn,uid,key):
+def discard(conn,uid,key,protected_history):
+    # 只在有发布关联时核验批次，避免普通不合格候选触发跨库读取。
+    linked = conn.execute('SELECT 1 FROM listings WHERE uid=? AND item=? LIMIT 1', (uid,key)).fetchone()
+    if linked and key in protected_history(conn, uid):
+        return
     # 发布关联、手动导入和重点复查各自持有商品记录。它们不需要出现在采集历史里。
     conn.execute('DELETE FROM collection_history WHERE uid=? AND item=?',(uid,key))
     conn.execute('DELETE FROM detail_cache WHERE uid=? AND item=?',(uid,key))
@@ -305,7 +314,7 @@ def discard(conn,uid,key):
             conn.execute(f'DELETE FROM {table} WHERE uid=? AND item=?',(uid,key))
 
 
-def migrate(conn):
+def migrate(conn,protected_history):
     # 旧批次的卡片没有网盘交付证据，只迁移能核对价格和发货说明的商品详情。
     for (uid,) in conn.execute('SELECT uid FROM products UNION SELECT uid FROM heat_boards').fetchall():
         pref=conn.execute('SELECT options FROM config WHERE uid=?',(uid,)).fetchone()
@@ -325,7 +334,7 @@ def migrate(conn):
             at=item.get('detail_checked_at')
             evidence=eligible_evidence(item,opts)
             if not evidence:
-                discard(conn,uid,key)
+                discard(conn,uid,key,protected_history)
             elif type(at) is int and at>0 and not item.get('detail_reused'):
                 record(conn,uid,item,at,'既有核验',evidence)
     # 没有详情且没有人工观察关系的旧推荐卡片不再参与统计。

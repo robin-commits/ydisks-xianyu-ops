@@ -6,6 +6,8 @@ When Xianyu reports an expired session during category lookup, the service attem
 
 ## Sync existing products
 
+On cloud installations with published listing protection, a listing missing from the active seller catalog retains its local record and rules. It stays out of the active count. If any linked seller account published the item successfully, automatic cleanup also keeps the original selection history entry. These extra entries do not displace other retained items. Deduplication of other candidates and explicit removal remain unchanged.
+
 Product List, Automation and Product Selection share the current account saved on the server. Manually selecting an account on any of these pages updates the other two pages and survives page refreshes. All three selectors follow the custom order saved in Account Management and default to the first account when the saved selection is unavailable.
 
 1. Open Product List in the sidebar; the page title is Product Management.
