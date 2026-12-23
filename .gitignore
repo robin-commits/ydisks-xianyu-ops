@@ -99,3 +99,22 @@ session*.json
 *历史*.json
 *商品*.json
 *采集*.json
+
+# 业务备份状态、密钥及临时文件
+*.age
+*.agekey
+recipient.txt
+.ydisks-business-v1
+.pending-*
+.zip-*
+verified.json
+pending.json
+success.json
+folder.json
+unverified-*.json
+manifest.json
+*.zip.*
+*.keychain*
+*.kdbx
+.venv/
+.ruff_cache/

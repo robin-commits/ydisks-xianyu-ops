@@ -1,0 +1,30 @@
+[Unit]
+Description=Ydisks business ZIP backup to private netdisk
+Requires=ydisks-business-export.service
+Wants=network-online.target
+After=network-online.target ydisks-business-export.service
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=ydisks-share
+WorkingDirectory=/opt/ydisks-business-backup
+ExecStart=/usr/bin/python3 -B -E -s /opt/ydisks-business-backup/drive.py
+StateDirectory=ydisks-business-backup
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/opt/ydisks-xianyu-helper
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+TimeoutStartSec=10min
+Restart=on-failure
+RestartSec=5min

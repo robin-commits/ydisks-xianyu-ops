@@ -1,0 +1,25 @@
+[Unit]
+Description=Ydisks read-only business export, standard ZIP
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=ydisks-xianyu-helper
+WorkingDirectory=/opt/ydisks-business-backup
+ExecStart=/usr/bin/python3 -B -E -s /opt/ydisks-business-backup/exporter.py
+UMask=0077
+Nice=10
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ydisks-business-export
+InaccessiblePaths=-/opt/ydisks-baidu-delivery -/opt/ydisks-xianyu-helper/config
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+TimeoutStartSec=6min
