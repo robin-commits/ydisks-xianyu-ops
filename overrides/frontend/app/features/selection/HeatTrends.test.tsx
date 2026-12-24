@@ -231,7 +231,7 @@ it('升温记录沿用榜单行布局、主图、卖家、序号与入库时间�
 });
 
 
-it('仅看重点观察在分页前稳定前置导入待发布商品，默认升温顺序保持原样',()=>{
+it('仅看重点观察在净增相同时优先展示导入待发布商品，默认升温顺序保持原样',()=>{
  /** 十二条完整观察记录中，最后两条导入待发布商品原本位于第二页。 */
  const rows=Array.from({length:12},/* 索引对应服务端已有的稳定商品顺序。 */(_,index)=>row(800000+index));
  /** 同一快照既供默认升温榜使用，也包含完整观察关系。 */
@@ -337,4 +337,44 @@ it('累计窗口拒绝早于入库的对比，缺少快照时不显示其他商�
  expect(screen.getAllByRole('listitem')).toHaveLength(1);
  expect(screen.queryByText('+20')).toBeNull();
  expect(screen.getAllByText('数据不足')).toHaveLength(3);
+});
+
+/** 同一榜单含跨页的高增长短样本，默认列表仍保留原来的跨度顺序。 */
+it('观察按净增跨页排序，短期变化保留原值，发布优先级只用于并列',()=>{
+ /** 完整时段的导入商品原本都在前面，短期商品不是导入商品。 */
+ const full=Array.from({length:11},/* 构造不同净增的完整时段读数。 */(_,i)=>row(710000+i,11-i));
+ /** 短时间的实测净增与第三位并列，按日折算则会错误地升至第一。 */
+ const short={...row(720000),change:{want_count:{from:1699960400,to:1700000000,delta:9}}};
+ /** 测试中的并列项优先展示待发布的导入商品。 */
+ const all=[...full,short];
+ /** 服务器传回完整时段优先的默认顺序。 */
+ const history:HeatHistory={enabled:false,pending:1,watched:all.map(/* 全部加入观察。 */r=>r.item),windows:{'1':all},rising_windows:{'1':all}};
+ render(<HeatTrends history={history} priorityItems={new Set(full.map(/* 完整样本均待发布。 */r=>r.item))} busy={false} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
+ expect(screen.queryByText(short.title)).toBeNull();
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ expect(screen.getAllByRole('link')[3].textContent?.trim()).toBe(short.title);
+ expect(screen.getAllByRole('listitem')[3].textContent).toContain('短期变化');
+ expect(screen.getAllByRole('listitem')[3].textContent).toContain('+9');
+ expect(screen.queryByText(/完整跨度优先/)).toBeNull();
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ expect(screen.queryByText(short.title)).toBeNull();
+ expect(screen.getByText(/完整跨度优先/)).toBeTruthy();
+});
+
+/** 主指标可以切换，缺失值及跨窗口记录必须在负增长之后。 */
+it('观察按当前指标保留零增长、负增长及无有效基线的商品',()=>{
+ /** 过长跨度的正数无法用于日榜，缺失与零值也要区分。 */
+ const rows=[undefined,900,0,-2,4].map(/* 想要和收藏故意使用不同的增长顺序。 */(delta,i)=>{
+  /** 超过窗口上限的样本仅在足够长的窗口有效。 */
+  const sample=row(730000+i,8-i);
+  return {...sample,change:{...sample.change,collect_count:delta==null?undefined:{delta,from:1700000000-(i===1?172800:43200),to:1700000000}}};
+ });
+ /** 优先展示的导入商品不能将有效读数挤到缺失读数之后。 */
+ const history:HeatHistory={enabled:false,metric:'collect_count',watched:rows.map(/* 全部已观察。 */r=>r.item),windows:{'1':rows,'3':rows}};
+ render(<HeatTrends history={history} priorityItems={new Set([rows[0].item])} busy={false} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ expect(screen.getAllByRole('link').map(/* 以可见商品名核对顺序。 */a=>a.textContent?.trim())).toEqual([4,2,3,0,1].map(/* 输入行索引。 */i=>rows[i].title));
+ expect(screen.queryByText('+900')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'近 3 天'}));
+ expect(screen.getAllByRole('link')[0].textContent?.trim()).toBe(rows[1].title);
 });

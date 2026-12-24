@@ -301,7 +301,7 @@ export default function Selection({initialAccountId='',onAccountChange}:Selectio
  const publishedItems=new Set((board?.listings??[])
   .filter(/* 其他账号发布过的来源仍可在当前账号发布。 */listing=>listing.target===target&&isPublished(listing))
   .map(/* 以来源商品 ID 匹配历史和导入记录。 */listing=>listing.item));
- /** 观察列表优先展示当前账号尚未发布的导入商品。 */
+ /** 观察列表净增相同时优先展示当前账号尚未发布的导入商品。 */
  const priorityItems=new Set((board?.imports??[])
   .filter(/* 排序和筛选使用相同的发布状态。 */product=>!publishedItems.has(product.item_id))
   .map(/* 优先级集合只保存来源商品 ID，供观察列表本地排序。 */product=>product.item_id));

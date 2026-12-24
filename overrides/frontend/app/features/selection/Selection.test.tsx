@@ -493,7 +493,7 @@ it.each([
 });
 
 
-it('观察视图按当前目标账号优先展示已导入未发布商品，发布完成后更新排序',async()=>{
+it('观察视图净增相同时按当前目标账号优先展示已导入未发布商品，发布完成后更新排序',async()=>{
  cleanup();api.post.mockReset();
  /** 八件来源商品覆盖未导入、旧版成功、行级成功、失败和未完成发布状态。 */
  const products=Array.from({length:8},/* 索引对应服务端观察排名。 */(_,index)=>({item_id:String(900000+index),title:'排序资源 '+index,description:'百度网盘发货',images:['/fixture.png'],price:'1',seller:'卖家',url:'/item',seller_url:'/seller'}));

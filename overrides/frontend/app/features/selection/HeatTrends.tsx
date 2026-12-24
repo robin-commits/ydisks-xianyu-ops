@@ -101,7 +101,7 @@ export type HeatHistory = {
 type Props = {
  /** 服务端已加载的完整历史观测。 */
  history:HeatHistory;
- /** 已导入且未在当前目标账号确认发布的来源商品 ID，仅用于观察视图排序。 */
+ /** 已导入且未在当前目标账号确认发布的来源商品 ID，仅在观察视图净增相同时优先。 */
  priorityItems?:ReadonlySet<string>;
  /** 当前发布目标账号下已确认发布的来源商品 ID。 */
  publishedItems?:ReadonlySet<string>;
@@ -194,13 +194,23 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
  const byId=sinceEntry?new Map(allRows.map(/* 入库排序 ID 对应本窗口的真实变化。 */row=>[row.item,row])):baseById;
  /** 优先使用完整历史排序，旧服务仍按其可用范围显示。 */
  const historical=history.history_ids?.[days]?.flatMap(/* 跳过已不在当前快照中的商品。 */id=>byId.get(id)??[])??history.rising_windows?.[days]??allRows.filter(/* 本地快照只接受真实正增长。 */row=>(row.change[metric]?.delta??0)>0);
- /** 观察名单保留全部状态，分页前将已导入未发布商品稳定前置，组内沿用服务端顺序。 */
- const watchedRows=allRows
-  .filter(/* 观察视图只依据用户的观察关系。 */row=>history.watched.includes(row.item))
-  .sort(/* 左右商品只比较导入待发布优先级，同组返回零以保留原顺序。 */(left,right)=>
-   Number(priorityItems?.has(right.item)??false)-Number(priorityItems?.has(left.item)??false));
- /** 默认结果合并合格历史与导入记录，勾选后切换至完整观察名单。 */
- const candidates=onlyWatched?watchedRows:historical;
+ /** 排名和展示共用同一基线校验，排除跨窗口或早于入库的变化。 */
+ function measured(/* 当前商品及其有效入库时间。 */row:Row,/* 要比较的指标。 */key:Metric){
+  /** 仅使用两次观测的实际差值，短跨度不做折算。 */
+  const value=row.change[key];
+  if(!value||value.to<=value.from||!Number.isFinite(value.delta))return;
+  if(sinceEntry?!row.collected_at||value.from<row.collected_at:value.to-value.from>Number(days)*86400+7200)return;
+  return value;
+ }
+ /** 观察列表在分页前按所选指标的实测净增降序排列，缺少可比读数的排在负增长之后。 */
+ const candidates=onlyWatched?allRows
+  .filter(/* 仅保留已观察的商品，同时取得独立数组。 */row=>history.watched.includes(row.item))
+  .sort(/* 仅在净增相同时优先展示当前账号尚未发布的导入商品。 */(left,right)=>{
+   /** 缺失值不能当作零增长。 */
+   const a=measured(left,metric)?.delta,b=measured(right,metric)?.delta;
+   if(a!==b)return a==null?1:b==null?-1:b-a;
+   return Number(priorityItems?.has(right.item)??false)-Number(priorityItems?.has(left.item)??false);
+  }):historical;
  /** 先按目标账号过滤，再计算覆盖数和分页，保留原有排序。 */
  const rows=onlyUnpublished?candidates.filter(/* 仅排除已确认成功的商品。 */row=>!publishedItems?.has(row.item)):candidates;
  /** 数据刷新缩短末页时派生安全页码，不增加额外请求。 */
@@ -237,20 +247,20 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
    <button type="button" className={control} disabled={busy||reviewBusy||readPaused||!!running||!(history.review_count??history.watched.length)} onClick={onReview}>{running?'复查进行中…':'复查一次'}</button>
   </div>
   {running&&!!review?.pause_requested&&<p className="text-xs text-slate-500">当前批次结果保存后暂停后续读取。</p>}
-  {!!history.pending&&<p className="text-xs text-amber-700">{running?'待处理':'下次优先补查'} {history.pending} 件{!sinceEntry&&' · 完整跨度优先，短期变化单独排序'}</p>}
+  {!!history.pending&&<p className="text-xs text-amber-700">{running?'待处理':'下次优先补查'} {history.pending} 件{!onlyWatched&&!sinceEntry&&' · 完整跨度优先，短期变化单独排序'}</p>}
   {review&&<p className="text-xs text-slate-600" role="status">最近复查提交时间　<strong>{clock.format(review.created*1000)}</strong>　{review.message||(running?'已入队或正在核验':'已完成')}</p>}
-  {onlyWatched?<p className="text-xs text-slate-500">重点观察{onlyUnpublished?'中未发布':''}共 {rows.length} 件，包含零增长、负增长和暂无可比数据的商品。</p>:
+  {onlyWatched?<p className="text-xs text-slate-500">重点观察{onlyUnpublished?'中未发布':''}共 {rows.length} 件，按{labels[metric]}净增从高到低排列，暂无可比数据的排在最后。</p>:
    coverage&&<p className="text-xs text-slate-500">历史采集与已导入{onlyUnpublished?'中未发布':''}共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。{sinceEntry?'净增从入库后各项首次有效读数算到最近一次读数。':'净增按下方对比起点和终点计算。'}</p>}
   {!rows.length?<p className="py-5 text-sm text-slate-500">{onlyUnpublished?'当前筛选条件下暂无未发布商品。':onlyWatched?'暂无重点观察商品。':'暂无符合采集条件的历史商品或已导入商品。'}</p>:
    <ul className="mt-3 divide-y">{/* 每页保持真实净增排序，序号在分页间连续。 */}{pageRows.map(/* 商品和页内下标共同确定行内容与序号。 */(row,index)=>{
     /** 当前商品的观察关系由完整服务端快照派生。 */
     const watched=history.watched.includes(row.item);
     /** 实际对比区间只依赖商品读数，后续任务排队时仍显示原区间。 */
-    const changes={...row.change};
+    const changes:Row['change']={};
     for(const key /* 分别验证每项的两个实际读数。 */ of metrics){
-     /** 固定窗口限制实际跨度，累计窗口禁止使用早于入库的样本。 */
-     const value=changes[key];
-     if(value && (value.to<=value.from || (sinceEntry?!row.collected_at||value.from<row.collected_at:value.to-value.from>Number(days)*86400+7200))) delete changes[key];
+     /** 与排序使用同一有效区间。 */
+     const value=measured(row,key);
+     if(value)changes[key]=value;
     }
     const periods=comparisonPeriods(changes);
     /** 没有可比区间时也可展示最近取得指标的时间。 */
