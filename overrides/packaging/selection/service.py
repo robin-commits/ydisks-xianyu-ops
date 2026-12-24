@@ -997,20 +997,63 @@ def worker():
             conn.execute("DELETE FROM jobs WHERE uid=? AND id NOT IN (SELECT id FROM jobs WHERE uid=? ORDER BY id DESC LIMIT 100) AND created<?",
                          (job['uid'],job['uid'],int(time.time())-86400))
 
+# 网页代理只转发前 2 MiB。大榜单去掉旧版重复行，并为后续增长预留空间。
+RESPONSE_LIMIT = 2 << 20
+
+
+def compact_heat(heat):
+    """每件商品只传一次基本信息。各窗口独立保留排序、净增和时间区间。"""
+    compact = {k: v for k, v in heat.items() if k != 'rising_windows'}
+    if '1' not in heat.get('windows', {}):
+        return compact
+
+    def preview(row):
+        # 升温榜只用主图。发布从 material_product 取完整详情，导入列表不裁剪。
+        return dict(row, images=row['images'][:1]) if row.get('images') else row
+
+    day = [preview(row) for row in heat['windows']['1']]
+    by_item = {row['item']: row for row in day}
+    windows = {'1': day}
+    shared = {}
+    for days, rows in heat['windows'].items():
+        if days == '1':
+            continue
+        if any(row['item'] not in by_item for row in rows):
+            windows[days] = [preview(row) for row in rows]
+            continue
+        shared[days] = []
+        for row in rows:
+            base = by_item[row['item']]
+            # 缺少起点时必须发送空 change，绝不能继承日窗口净增。
+            shared[days].append({k: v for k, v in preview(row).items()
+                                 if k in ('item', 'change') or k not in base or base[k] != v})
+    return dict(compact, windows=windows, window_rows=shared)
+
+
 def encode_response(data):
-    # 本机代理上限为 2 MiB。大列表省去旧版的重复行，完整榜和所有窗口排序仍在。
-    payload=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
-    heat=data.get('heat_history') if isinstance(data,dict) else None
-    if len(payload)>2<<20 and heat and heat.get('history_ids') and 'rising_windows' in heat:
-        compact={k:v for k,v in heat.items() if k!='rising_windows'}
-        payload=json.dumps(dict(data,heat_history=compact),ensure_ascii=False,separators=(',',':')).encode()
-    return payload
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+
+    heat = data.get('heat_history') if isinstance(data, dict) else None
+    if heat and heat.get('history_ids'):
+        # 大名单直接按共享格式序列化，避免轮询时先拼出一份数兆的旧格式。
+        if len(heat.get('windows', {}).get('1', ())) >= 250:
+            return encode(dict(data, heat_history=compact_heat(heat)))
+        payload = encode(data)
+        if len(payload) > RESPONSE_LIMIT:
+            return encode(dict(data, heat_history=compact_heat(heat)))
+        return payload
+    return encode(data)
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def answer(self,code,data):
         payload=encode_response(data)
+        if len(payload) > RESPONSE_LIMIT:
+            # 代理截断后仍会返回成功状态，必须在写响应头之前给出有效的 JSON 错误。
+            code = 502
+            payload = encode_response({'message': '选品响应超过传输上限，请联系管理员检查数据量'})
         self.send_response(code);self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
     def serve(self):

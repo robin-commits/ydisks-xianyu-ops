@@ -71,6 +71,8 @@ export type HeatHistory = {
  history_ids?:Record<string,string[]>;
  /** 入库累计变化按主指标排序，标题和图片复用日窗口的同一商品。 */
  entry_rows?:Array<Pick<Row,'item'|'change'> & Partial<Pick<Row,'at'|'counts'>>>;
+ /** 大列表复用日窗口的商品资料，按各时间段独立的顺序和实测净增显示。 */
+ window_rows?:Record<string,Array<Pick<Row,'item'|'change'> & Partial<Row>>>;
  /** 旧服务仅返回正增长记录。 */
  rising_windows?:Record<string,Row[]>;
  /** 各窗口的展示总数、可比较数和正增长数。 */
@@ -180,18 +182,20 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
  const metric=history.metric??'want_count';
  /** 只有固定窗口才检查时长上限和短期标签。 */
  const sinceEntry=days==='entry';
- /** 累计窗口共用基础信息，避免每次轮询再传一份完整的商品资料。 */
- const baseRows=history.windows[sinceEntry?'1':days]??[];
+ /** 兼容旧版完整窗口。新格式的顺序及变化来自所选窗口，商品信息按 ID 补齐。 */
+ const sharedRows=sinceEntry?history.entry_rows??[]:history.window_rows?.[days];
+ /** 共享窗口和入库累计均从日窗口读取商品信息。 */
+ const baseRows=history.windows[sharedRows?'1':days]??[];
  /** 按来源 ID 合并，防止排序不同导致读数套到另一件商品上。 */
  const baseById=new Map(baseRows.map(/* 固定窗口的商品详情。 */row=>[row.item,row]));
  /** 旧服务尚未提供累计变化时，绝不把近一天的净增显示在累计窗口。 */
- const allRows=sinceEntry?(history.entry_rows??[]).flatMap(/* 入库至今的实际起止时间和累计值。 */entry=>{
+ const allRows=sharedRows?sharedRows.flatMap(/* 所选时段的实际起止时间和净增。 */entry=>{
   /** 来自同一次响应的基础快照。 */
   const base=baseById.get(entry.item);
   return base?[{...base,...entry}]:[];
  }):baseRows;
  /** 优先使用服务端合格升温结果，兼容旧服务的真实净增字段。 */
- const byId=sinceEntry?new Map(allRows.map(/* 入库排序 ID 对应本窗口的真实变化。 */row=>[row.item,row])):baseById;
+ const byId=sharedRows?new Map(allRows.map(/* 排序 ID 对应本窗口的真实变化。 */row=>[row.item,row])):baseById;
  /** 优先使用完整历史排序，旧服务仍按其可用范围显示。 */
  const historical=history.history_ids?.[days]?.flatMap(/* 跳过已不在当前快照中的商品。 */id=>byId.get(id)??[])??history.rising_windows?.[days]??allRows.filter(/* 本地快照只接受真实正增长。 */row=>(row.change[metric]?.delta??0)>0);
  /** 排名和展示共用同一基线校验，排除跨窗口或早于入库的变化。 */

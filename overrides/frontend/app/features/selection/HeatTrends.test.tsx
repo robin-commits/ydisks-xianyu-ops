@@ -378,3 +378,30 @@ it('观察按当前指标保留零增长、负增长及无有效基线的商品'
  fireEvent.click(screen.getByRole('button',{name:'近 3 天'}));
  expect(screen.getAllByRole('link')[0].textContent?.trim()).toBe(rows[1].title);
 });
+
+/** 共享元数据只按商品 ID 关联，不能借用日窗口的净增和排名。 */
+it('数据量大时三天、七天、入库累计和重点观察仍使用对应窗口',()=>{
+ /** 日窗口的顺序和增长与其他窗口不同。 */
+ const first=row(800021,98),second=row(800022,99);
+ /** 三天窗口只有第二条有增长，七天窗口只有第一条有增长。 */
+ const history:HeatHistory={enabled:true,watched:[first.item,second.item],windows:{'1':[first,second]},
+  history_ids:{'1':[first.item,second.item],'3':[second.item,first.item],'7':[first.item,second.item],entry:[second.item]},
+  window_rows:{'3':[{item:second.item,change:row(800022,11).change},{item:first.item,change:{}}],
+   '7':[{item:first.item,change:row(800021,43).change},{item:second.item,change:{}}]},
+  entry_rows:[{item:second.item,change:{want_count:{delta:59,from:1700000000,to:1700100000}}}]};
+ render(<HeatTrends history={history} busy={false} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
+ fireEvent.click(screen.getByRole('button',{name:'近 3 天'}));
+ expect(screen.getAllByRole('link')[0].textContent?.trim()).toBe(second.title);
+ expect(screen.getByText('+11')).toBeTruthy();
+ expect(screen.queryByText('+98')).toBeNull();
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ expect(screen.getAllByRole('link')[0].textContent?.trim()).toBe(second.title);
+ fireEvent.click(screen.getByRole('button',{name:'近 7 天'}));
+ expect(screen.getAllByRole('link')[0].textContent?.trim()).toBe(first.title);
+ expect(screen.getByText('+43')).toBeTruthy();
+ expect(screen.queryByText('+99')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'入库至今'}));
+ expect(screen.getByText('+59')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'近 24 小时'}));
+ expect(screen.getByText('+98')).toBeTruthy();
+});
