@@ -560,7 +560,7 @@ def current_options(conn,uid):
     return sample_board.options(conn,uid,strategy(json.loads(pref[0]) if pref else {}))
 
 
-def store_reading(conn,uid,item,at,source,opts,imported=False,current=False):
+def store_reading(conn,uid,item,at,source,opts,imported=False,current=False,*,defer_prune=False):
     item=dict(item,detail_checked_at=at)
     evidence=sample_board.eligible_evidence(item,opts)
     if not evidence:
@@ -577,8 +577,8 @@ def store_reading(conn,uid,item,at,source,opts,imported=False,current=False):
     upsert(conn,uid,item,imported)
     sample_board.record(conn,uid,item,at,source,evidence,current)
     observed=bool(heat_history.observe(conn,uid,item,at,'detail'))
-    # 首页采集在全批写完后统一裁剪，以免本轮尚待更新的历史项被提前淘汰。
-    if not current:
+    # 采集换榜和多批复查结束后分别统一裁剪，避免先淘汰尚未更新的历史商品。
+    if not current and not defer_prune:
         sample_board.prune_history(conn,uid,at,protected_history)
     return observed
 
@@ -746,7 +746,7 @@ def review_heat(uid, scheduled, job_id=None, account=None):
                     continue
                 if not any(heat_history.exact(row.get(k)) is not None for k in HEAT_METRICS):
                     continue
-                if store_reading(conn,uid,row,captured,'定时复查' if scheduled else '手动复查',opts):
+                if store_reading(conn,uid,row,captured,'定时复查' if scheduled else '手动复查',opts,defer_prune=True):
                     recorded += 1
                     saved.append(key)
                     partial=any(heat_history.exact(row.get(k)) is None for k in HEAT_METRICS)
@@ -769,6 +769,9 @@ def review_heat(uid, scheduled, job_id=None, account=None):
             break
         if start+REVIEW_BATCH_SIZE < len(ids):
             time.sleep(3)
+    if not stopped and submitted == len(ids) and recorded:
+        with db() as conn:
+            sample_board.prune_history(conn,uid,int(time.time()),protected_history)
     message = f'已记录 {recorded}/{len(ids)} 件商品'
     if stopped:
         message += ' · '+stopped

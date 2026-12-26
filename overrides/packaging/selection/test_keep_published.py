@@ -29,7 +29,7 @@ class PublishedHistoryTests(unittest.TestCase):
                     ('f','B','failed','','',''), ('x','A','success','9134','','');
             """)
         publisher.close()
-        with service.db() as c:
+        with service.db() as c, patch.object(service.time,'time',return_value=1700000000):
             for n in range(100001,100006):
                 service.store_reading(c,1,item(n),1700000000+n,'首页采集',service.DEFAULT)
             c.executemany('INSERT INTO listings VALUES(1,?,?,?)',[

@@ -157,13 +157,15 @@ class SampleTests(unittest.TestCase):
         now=1800000000
         with patch.object(sample,'HISTORY_LIMIT',3):
             with service.db() as conn:
-                for i in range(3):
-                    service.store_reading(conn,1,item(str(100000+i)),now-10*86400+i,'首页采集',market.DEFAULT)
+                with patch.object(service.time,'time',return_value=now-10*86400):
+                    for i in range(3):
+                        service.store_reading(conn,1,item(str(100000+i)),now-10*86400+i,'首页采集',market.DEFAULT)
                 sample_key='100000'
                 import heat_history
                 heat_history.watch(conn,1,sample_key,True)
                 conn.execute("UPDATE products SET imported=1 WHERE item='100001'")
-                service.store_reading(conn,1,item('100003'),now,'首页采集',market.DEFAULT)
+                with patch.object(service.time,'time',return_value=now):
+                    service.store_reading(conn,1,item('100003'),now,'首页采集',market.DEFAULT)
                 keys={r['item_id'] for r in sample.history(conn,1,1)['items']}
                 self.assertEqual(keys,{'100000','100002','100003'})
                 self.assertTrue(conn.execute("SELECT 1 FROM products WHERE item='100001' AND imported=1").fetchone())
@@ -332,8 +334,12 @@ class SampleTests(unittest.TestCase):
     def test_history_limit_excludes_current_and_never_evicts_current_board(self):
         with patch.object(sample,'HISTORY_LIMIT',2),service.db() as conn:
             service.store_reading(conn,1,item('100001'),100,'首页采集',market.DEFAULT,current=True)
-            for key in ('100002','100003','100004'):
-                service.store_reading(conn,1,item(key),200,'分享导入',market.DEFAULT)
+            with patch.object(service.time,'time',return_value=200):
+                for key in ('100002','100003','100004'):
+                    service.store_reading(conn,1,item(key),200,'分享导入',market.DEFAULT)
+            # 全部处于七天观察期，先允许暂时超额，保护到期后验证容量与本轮隔离。
+            self.assertEqual(sample.history(conn,1,1)['total'],3)
+            sample.prune_history(conn,1,200+8*86400,service.protected_history)
             self.assertEqual(sample.history(conn,1,1)['total'],2)
             self.assertEqual(sample.board(conn,1,market.DEFAULT)['items'][0]['item_id'],'100001')
 

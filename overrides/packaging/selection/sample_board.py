@@ -261,32 +261,43 @@ def restore_history(conn):
             WHERE uid=?1 AND item=?2 AND source='detail' AND at>0) WHERE uid=?1 AND item=?2""",(uid,key))
 
 
-def prune_history(conn, uid, now, protected_history):
-    total=conn.execute('SELECT count(*) FROM collection_history WHERE uid=? AND current=0',(uid,)).fetchone()[0]
-    if total <= HISTORY_LIMIT:
-        return
-    # 重点观察和最近七天的新商品优先，之后按七天想要、收藏、浏览增量保留。
-    rows=conn.execute("""SELECT h.item,coalesce(e.watched,0),h.first_seen,
-        h.at,d.item FROM collection_history h LEFT JOIN heat_entities e ON e.uid=h.uid AND e.item=h.item
-        LEFT JOIN sample_duplicates d ON d.uid=h.uid AND d.item=h.item
-        WHERE h.uid=? AND h.current=0""",(uid,)).fetchall()
-    def priority(row):
-        key,watched,first_seen,last_seen,duplicate=row
-        samples=conn.execute("""SELECT at,want_count,collect_count,browse_count FROM heat_samples
-            WHERE uid=? AND item=? AND at>=? ORDER BY at""",(uid,key,now-16*86400)).fetchall()
-        growth=[]
-        for column in range(1,4):
-            available=[s for s in samples if s[column] is not None]
-            latest=available[-1] if available and available[-1][0]>=now-8*86400 else None
-            baseline=min((s for s in available if latest and abs(s[0]-(latest[0]-7*86400))<=36*3600 and s[0]<latest[0]),
-                         key=lambda s:abs(s[0]-(latest[0]-7*86400)),default=None)
-            growth.append(max(0,latest[column]-baseline[column]) if baseline else 0)
-        return (-watched,int(duplicate is not None),-int(first_seen>=now-7*86400),*(-value for value in growth),-last_seen,key)
-    # 先按原策略截取淘汰候选，已发布的额外保留，不挤掉其他商品。
+def history_evictions(conn, uid, now, protected_history):
+    """只从页面可见的非本轮历史选择淘汰对象。可独立执行只读预演。"""
+    # 本模块也供独立浏览器读取器使用，仅历史维护需要升温模块。
+    import heat_history as heat
+
+    rows = conn.execute("""SELECT h.item,h.first_seen,h.at,coalesce(e.watched,0) watched,
+            coalesce(e.available,1) available
+        FROM sample_visible_history h LEFT JOIN heat_entities e USING(uid,item)
+        WHERE h.uid=? AND h.current=0 ORDER BY h.item DESC""", (uid,)).fetchall()
+    if len(rows) <= HISTORY_LIMIT:
+        return []
+    # 成功发布的来源额外保留，发布库暂时不可用时同样保留所有关联来源。
     protected = protected_history(conn, uid)
-    for key,*_ in sorted(rows,key=priority)[HISTORY_LIMIT:]:
-        if key in protected:
-            continue
+    ordinary = [row for row in rows if row['item'] not in protected]
+    excess = len(ordinary) - HISTORY_LIMIT
+    if excess <= 0:
+        return []
+
+    # 重点观察和入库七天内的商品不可淘汰。保护项占满时允许临时超额。
+    candidates = [row for row in ordinary if not row['watched']
+                  and row['first_seen'] < now - 7*heat.DAY]
+    if not candidates:
+        return []
+    by_item = heat.recent_samples(conn, uid, now)
+
+    def priority(row):
+        signal = heat.retention_signal(by_item.get(row['item'], ()), now) if row['available'] else (0,)
+        return signal, row['at']
+
+    return [row['item'] for row in sorted(candidates, key=priority)[:excess]]
+
+
+def prune_history(conn, uid, now, protected_history):
+    # 同一事务内计算并执行，避免选择之后的观察状态变更。沿用独立导入与发布记录。
+    if not conn.in_transaction:
+        conn.execute('BEGIN IMMEDIATE')
+    for key in history_evictions(conn, uid, now, protected_history):
         conn.execute('DELETE FROM collection_history WHERE uid=? AND item=?',(uid,key))
         keep=conn.execute("""SELECT 1 FROM products WHERE uid=?1 AND item=?2 AND imported=1
             UNION ALL SELECT 1 FROM listings WHERE uid=?1 AND item=?2

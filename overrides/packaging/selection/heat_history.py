@@ -203,6 +203,14 @@ def due(conn, now):
         AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.uid=t.uid AND j.kind='review_heat' AND j.state IN ('queued','running'))
         AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.uid=t.uid AND j.slot=?)""",(int(at.timestamp()),slot))]
 
+def recent_samples(conn, uid, now):
+    """历史淘汰和近期升温共用一次按观测时间排序的窗口查询。"""
+    by_item = defaultdict(list)
+    for row in conn.execute('SELECT * FROM heat_samples WHERE uid=? AND at>=? ORDER BY at',(uid,now-9*DAY)):
+        by_item[row['item']].append(row)
+    return by_item
+
+
 def values(samples, days, now):
     latest = samples[-1]
     at = latest['at']
@@ -217,6 +225,28 @@ def values(samples, days, now):
         if latest[metric] is not None and now-at<=FRESH and previous is not None:
             result[metric] = {'delta':latest[metric]-previous[metric],'from':previous['at'],'to':at}
     return result
+
+def retention_signal(samples, now):
+    """按实测净增保留商品。返回值越小越先淘汰，末次归档时间只用于同分。"""
+    if not samples or samples[-1]['at'] < now - 7*DAY:
+        return (1,)  # 超过一周没有读数，不把过期热度当作本周增长。
+
+    changes = {days: values(samples, days, now) for days in WINDOWS}
+    # 保留每项指标各窗口的最高正增量，同分优先近期反弹。重叠区间不累加、不折算。
+    gains = []
+    for metric in HEAT_METRICS:
+        deltas = [changes[d][metric]['delta'] if metric in changes[d] else None for d in WINDOWS]
+        positives = [max(0, delta) if delta is not None else 0 for delta in deltas]
+        gains.append((max(positives), *positives))
+    if any(peak > 0 for peak, *_ in gains):
+        return (4, *gains)
+
+    # 只有真实跨度接近七天、想要没有增长，且各窗口都无正增长，才认定长期低迷。
+    weekly = changes[7].get('want_count')
+    if weekly and abs(weekly['to'] - weekly['from'] - 7*DAY) <= TOLERANCE:
+        return (2, weekly['delta'])
+    return (3,)  # 缺少近期可比样本或仅有短期变化，留待复查。
+
 
 def prune_samples(conn, uid, cutoff):
     # 普通快照保留三十天。每项指标另保留入库后首个有效值和最后一次实测，随商品一起清理。
@@ -283,9 +313,7 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
         p.imported,p.collected_at,h.item AS historical FROM products p LEFT JOIN sample_visible_history h ON p.uid=h.uid AND p.item=h.item
         WHERE p.uid=? AND (p.imported=1 OR h.item IS NOT NULL)
           AND NOT EXISTS(SELECT 1 FROM heat_entities e WHERE e.uid=p.uid AND e.item=p.item)""",(uid,)))
-    by_item = defaultdict(list)
-    for row in conn.execute('SELECT * FROM heat_samples WHERE uid=? AND at>=? ORDER BY at',(uid,now-9*DAY)):
-        by_item[row['item']].append(row)
+    by_item = recent_samples(conn, uid, now)
     eligible={e['item'] for e in entities if e['historical']}
     visible=eligible.union(e['item'] for e in entities if e['imported'])
     progress = {row['item']:dict(row) for row in conn.execute('''SELECT a.item,a.at AS attempted,
