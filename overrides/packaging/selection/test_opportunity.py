@@ -165,6 +165,90 @@ class OpportunityTests(unittest.TestCase):
             self.assertFalse(board.board(c,2,market.DEFAULT)['items'])
             self.assertEqual(c.execute('select count(*) from products').fetchone()[0],5)
 
+    def test_growth_uses_peers_before_pagination_without_rewriting_observations(self):
+        with service.db() as c:
+            # 最新一轮采集没有商品。历史和导入中的一件有两个独立卖家佐证。
+            title = '前沿部署工程师课件'
+            for ago in (7,3,1,0):
+                at = NOW-ago*DAY
+                with patch.object(service.time,'time',return_value=at):
+                    for n in range(10):
+                        p=item(400000+n,title=f'电子资料 {n}',want_count=20 if ago else 40-n)
+                        service.store_reading(c,1,p,at,'首页采集',market.DEFAULT)
+                    p=item(410000,title=title,want_count=20 if ago else 28)
+                    service.store_reading(c,1,p,at,'分享导入',market.DEFAULT,True)
+                    for n in (420001,420002):
+                        op.observe_peer(c,1,item(n,title=title,want_count=p['want_count']),at,op.Shop())
+            op.heat.watch(c,1,'400000',True)
+            base=op.heat.state(c,1,NOW)
+            for key in ('1','3','7','entry'):
+                self.assertEqual(base['history_ids'][key][-1],'410000')
+            changes=c.total_changes
+            with patch.object(op.heat,'recent_samples',wraps=op.heat.recent_samples) as samples:
+                result=service.state(c,1)
+                samples.assert_called_once_with(c,1,NOW)
+            self.assertEqual(c.total_changes,changes)
+            self.assertEqual(result['sample_board']['total'],0)
+            actual=result['heat_history']
+            for k in ('windows','entry_rows','window_counts','watched'):
+                self.assertEqual(actual[k],base[k])
+            self.assertCountEqual(actual['watched'],['410000','400000'])
+            for key in ('1','3','7','entry'):
+                self.assertEqual(actual['history_ids'][key],['410000']+base['history_ids'][key][:-1])
+                if key!='entry':
+                    self.assertEqual(actual['rising_windows'][key][0]['item'],'410000')
+            self.assertEqual(service.compact_heat(actual)['history_ids'],actual['history_ids'])
+            self.assertFalse(service.state(c,2)['heat_history']['history_ids']['1'])
+
+    def test_growth_short_and_nonpositive_preserve_groups_and_weak_signals_shrink(self):
+        def row(key, delta=None, hours=24, age=0):
+            change={} if delta is None else {'want_count':{'from':NOW-age-hours*HOUR,'to':NOW-age,'delta':delta}}
+            return dict(item=key,change=change)
+        rows=[row('a',33),row('b',1),row('c',0),row('d',-1),row('e',10,9),
+              row('f',9,9),row('g',70,2),row('h')]
+        signals={k:op.Signal(new=True,support=50) for k in 'bcdfgh'}
+        ordered=op.order_growth(rows,1,signals=signals,now=NOW)
+        self.assertEqual([r['item'] for r in ordered],list('abcdfegh'))
+        self.assertEqual([r['item'] for r in rows],list('abcdefgh'))
+        # 入库窗口可显示陈旧读数，但陈旧商品不能借用同一主题的近期评分。
+        old=[row('a',20),row('b',19,age=2*DAY)]
+        self.assertEqual(op.order_growth(old,None,signals=signals,now=NOW),old)
+
+    def test_growth_explicit_metrics_skip_scoring_and_never_guess_missing_topics(self):
+        with service.db() as c:
+            for age,count in [(1,0),(0,8)]:
+                for n in (500001,500002):
+                    p=item(n,title='电子资料',want_count=count,collect_count=count+n%2*count)
+                    service.store_reading(c,1,p,NOW-age*DAY,'分享导入',market.DEFAULT,True)
+            signals=op.market(c,1,market.DEFAULT,NOW,op.Shop(),per_item=True)
+            self.assertEqual(set(signals),{'500001','500002'})
+            self.assertTrue(all(s.sellers==1 and not s.verified and not s.new for s in signals.values()))
+            with patch.object(op,'shop',side_effect=AssertionError('unexpected scoring')):
+                for metric in ('collect_count','browse_count'):
+                    result=op.recent_growth(c,1,dict(market.DEFAULT,sort=metric),NOW,self.main)
+                    self.assertEqual(result,op.heat.state(c,1,NOW,'0.5','5',metric))
+
+    def test_growth_sales_reward_only_eligible_links_and_no_collection_price_cap(self):
+        shop=op.Shop()
+        shop.paid['FDE工程师']=4
+        shop.tested['FDE工程师']=shop.sold['FDE工程师']=1
+        shop.sellers.add('600004')
+        with service.db() as c:
+            for age,count in [(1,10),(0,20)]:
+                for n in (600001,600002,600003,600004):
+                    p=item(n,title='前沿部署工程师课件',price='10',want_count=count,
+                           description='' if n==600002 else '百度网盘发货')
+                    service.store_reading(c,1,p,NOW-age*DAY,'分享导入',market.DEFAULT,True)
+            c.execute("INSERT INTO selection_ignored(uid,item,at) VALUES(1,'600001',?)",(NOW,))
+            with patch.object(op,'shop',return_value=shop):
+                result=service.state(c,1)
+            self.assertEqual(result['heat_history']['history_ids']['1'][0],'600004')
+            signals=op.market(c,1,dict(market.DEFAULT,maximum=''),NOW,shop,per_item=True)
+            self.assertEqual(set(signals),{'600004'})
+            self.assertGreaterEqual(signals['600004'].support,15)
+            self.assertEqual(len(result['heat_history']['history_ids']['1']),4)
+            self.assertEqual(result['sample_board']['total'],0)
+
     def test_performance_uses_mature_recommendations_and_first_listing_only(self):
         with sqlite3.connect(self.path) as main:
             main.executescript("""

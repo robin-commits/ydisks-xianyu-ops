@@ -263,7 +263,7 @@ def prune_samples(conn, uid, cutoff):
         (uid,cutoff))
 
 
-def entry_window(conn, uid, now, entities, visible, metric):
+def entry_window(conn, uid, now, entities, visible, metric, rank_growth=None):
     # 与固定窗口共享商品元数据。每项从入库后第一次有效实测起算，缺失值不能当成零。
     known = {e['item']:e for e in entities if e['collected_at']}
     first, latest = {}, {}
@@ -289,15 +289,17 @@ def entry_window(conn, uid, now, entities, visible, metric):
                 if e['available'] and end[name] is not None and start['at'] < end['at']:
                     change[name] = {'from':start['at'],'to':end['at'],'delta':end[name]-start[name]}
         rows.append(row)
-    # 跨度由实际入库时间决定，只按主指标的净增排名，缺失基线放在末尾。
+    # 按实测净增生成基础顺序，缺失基线放在末尾。观察视图保留这份原始数组。
     rows.sort(key=lambda r:(metric not in r['change'],-r['change'].get(metric,{}).get('delta',0),r['item']))
     listed = [r for r in rows if r['item'] in visible]
+    if rank_growth:
+        listed = rank_growth(listed, None)
     counts = dict(total=len(listed),comparable=sum(metric in r['change'] for r in listed),
                   rising=sum(r['change'].get(metric,{}).get('delta',0)>0 for r in listed))
     return rows, [r['item'] for r in listed], counts
 
 
-def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
+def state(conn, uid, now, lower="0", upper="5", metric="want_count", *, series=None, rank_growth=None):
     entities = conn.execute("""SELECT e.*,coalesce(m.price,json_extract(p.body,'$.price')) AS price,
         coalesce(m.evidence,json_extract(p.body,'$.description')) AS evidence,p.item AS stored,p.body AS detail,p.imported,
         CASE WHEN p.item IS NULL THEN nullif(h.first_seen,0) ELSE p.collected_at END collected_at,h.item AS historical FROM heat_entities e
@@ -313,7 +315,7 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
         p.imported,p.collected_at,h.item AS historical FROM products p LEFT JOIN sample_visible_history h ON p.uid=h.uid AND p.item=h.item
         WHERE p.uid=? AND (p.imported=1 OR h.item IS NOT NULL)
           AND NOT EXISTS(SELECT 1 FROM heat_entities e WHERE e.uid=p.uid AND e.item=p.item)""",(uid,)))
-    by_item = recent_samples(conn, uid, now)
+    by_item = series if series is not None else recent_samples(conn, uid, now)
     eligible={e['item'] for e in entities if e['historical']}
     visible=eligible.union(e['item'] for e in entities if e['imported'])
     progress = {row['item']:dict(row) for row in conn.execute('''SELECT a.item,a.at AS attempted,
@@ -350,13 +352,15 @@ def state(conn, uid, now, lower="0", upper="5", metric="want_count"):
         windows[str(days)] = [dict(r,rising_sellers=len(sellers[r['category']])) for r in rows]
         historical=[row for row in rows if row['item'] in visible]
         historical.sort(key=lambda row:change_order(row['change'].get(metric),days))
+        if rank_growth:
+            historical = rank_growth(historical, days)
         history_ids[str(days)]=[row['item'] for row in historical]
         # 老版本页面仍消费正增长列表，新版用 ID 引用共享快照。
         rising_windows[str(days)]=[dict(row,rising_sellers=len(sellers[row['category']])) for row in historical
                                   if row['item'] in eligible and row['change'].get(metric,{}).get('delta',0)>0]
         window_counts[str(days)]=dict(total=len(historical),comparable=sum(metric in row['change'] for row in historical),
                                      rising=sum(row['change'].get(metric,{}).get('delta',0)>0 for row in historical))
-    entry_rows, history_ids['entry'], window_counts['entry'] = entry_window(conn,uid,now,entities,visible,metric)
+    entry_rows, history_ids['entry'], window_counts['entry'] = entry_window(conn,uid,now,entities,visible,metric,rank_growth)
     cfg = conn.execute('SELECT enabled FROM heat_tracking WHERE uid=?',(uid,)).fetchone()
     last = conn.execute("SELECT state,message,created,json_extract(args,'$.pause_requested') AS pause_requested FROM jobs WHERE uid=? AND kind='review_heat' ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
     return dict(enabled=bool(cfg and cfg[0]),watched=watched(conn,uid),watch_limit=LIMIT,windows=windows,entry_rows=entry_rows,history_ids=history_ids,rising_windows=rising_windows,window_counts=window_counts,metric=metric,directions=directions.board(materials,lower,upper),

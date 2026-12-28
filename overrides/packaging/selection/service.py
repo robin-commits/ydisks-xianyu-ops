@@ -295,7 +295,7 @@ def state(conn,uid,page=1):
                         if (evidence := cloud_delivery_evidence(item))],
                 snapshot=metadata,
                 imports=[dict(json.loads(r['body']),collected_at=r['collected_at']) for r in conn.execute('SELECT body,collected_at FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
-                listings=listing_results(conn,uid),heat_history=heat_history.state(conn,uid,int(time.time()),sample_opts['minimum'],sample_opts['maximum'],sample_opts['sort']))
+                listings=listing_results(conn,uid),heat_history=opportunity.recent_growth(conn,uid,sample_opts,int(time.time()),PUBLISH_DATABASE))
     # 旧任务日志保留原文，展示本轮摘要时与升级后重新核对的入榜数一致。
     board,job=result['sample_board'],result['sample_job']
     if (job and job['state'] in ('done','partial') and board['collection_counts']

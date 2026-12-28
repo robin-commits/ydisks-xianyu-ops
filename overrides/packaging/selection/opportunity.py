@@ -6,7 +6,9 @@ import sqlite3
 import unicodedata
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
+from itertools import groupby
 
 import directions
 import heat_history as heat
@@ -165,9 +167,11 @@ class Signal:
     verified: int = 0
     score: float = 0
     new: bool = False
+    # 除需求外的四项得分。升温页用单件在所选窗口的净增替换主题需求，避免重复计分。
+    support: float = 0
 
 
-def signal(records, now, sales):
+def signal(records, now, sales, *, known_topic=True):
     """每条记录为卖家、首次观察时间、该链接的有序快照。每卖家只取一条增长最强的链接。"""
     sellers, deltas = {}, {}
     for seller, first, samples in records:
@@ -181,14 +185,14 @@ def signal(records, now, sales):
         if seller not in deltas or value[:2] > deltas[seller][:2]:
             deltas[seller] = value
     if not sellers:
-        return Signal(score=round(15*sales,3))
+        return Signal(score=round(15*sales,3), support=15*sales)
     # 只比较终点落在同一批次附近的完整日窗口。不同卖家的同一波增长不重复叠加。
     end = max((v[1] for v in deltas.values()),default=0)
     measured = [v for v in deltas.values() if end-v[1]<=heat.TOLERANCE]
     gains = sorted([v[0] for v in measured if v[0]>0],reverse=True)
     n, r, seen = len(sellers),len(gains),len(measured)
     total = sum(gains)
-    new = min(sellers.values()) >= now-7*DAY
+    new = known_topic and min(sellers.values()) >= now-7*DAY
     # 限制单个头部卖家的影响。第二名很弱时，不能凭卖家数直接拿满验证分。
     shared = min(1, 2*sum(gains[1:])/max(1,total))
     breadth = min(1, (r-1)/2)*shared if r>=2 else 0
@@ -205,13 +209,15 @@ def signal(records, now, sales):
     competition = confidence*min(1, 5/n)*shared*min(1,total/(entrants+1))*pace
     accel = sum(1 for w,t,a in measured if w>0 and a is not None and a>0)/max(1,seen)
     early = .4*new + .6*accel
-    score = 25*demand + 25*competition + 20*breadth + 15*early + 15*sales
-    return Signal(n,seen,r,total,int(r>=2 and shared>=.25),round(score,3),new)
+    support = 25*competition + 20*breadth + 15*early + 15*sales
+    return Signal(n,seen,r,total,int(r>=2 and shared>=.25),round(25*demand+support,3),new,support)
 
 
-def market(conn, uid, opts, now, shop):
+def market(conn, uid, opts, now, shop, *, series=None, per_item=False):
     groups = defaultdict(list)
-    series = heat.recent_samples(conn,uid,now)
+    labels, individual = {}, {}
+    if series is None:
+        series = heat.recent_samples(conn,uid,now)
     visible = set()
     for key,body,first in conn.execute("""SELECT p.item,p.body,p.collected_at FROM products p
         LEFT JOIN sample_visible_history h USING(uid,item)
@@ -224,10 +230,18 @@ def market(conn, uid, opts, now, shop):
         seller = str(row.get('seller_id') or '')
         if not seller.isdigit() or shop.owns(row) or not sample_board.eligible_evidence(row,opts):
             continue
-        label = topic(row['title'])
-        samples = [s for s in series[key] if s['source']!='card' and s['at']<=now]
-        if label and samples:
-            groups[label].append((seller, first or 0, samples))
+        label = topic(row.get('title'))
+        samples = [s for s in series.get(key,()) if s['source']!='card' and s['at']<=now]
+        if not samples:
+            continue
+        record = (seller, first or 0, samples)
+        if label:
+            groups[label].append(record)
+            if per_item:
+                labels[key] = label
+        elif per_item:
+            # 未识别用途的链接只参考自身增速，不能相互验证或认定为新方向。
+            individual[key] = signal([record],now,0,known_topic=False)
     peers = defaultdict(list)
     for row in conn.execute("""SELECT item,seller,topic,at,wants AS want_count,price,
             NULL AS collect_count,NULL AS browse_count FROM selection_peer p
@@ -240,7 +254,11 @@ def market(conn, uid, opts, now, shop):
     for (_,seller,label),samples in peers.items():
         if sample_board.within_price(dict(samples[-1]),opts):
             groups[label].append((seller,samples[0]['at'],samples))
-    return {label:signal(rows,now,shop.evidence(label)) for label,rows in groups.items()}
+    signals = {label:signal(rows,now,shop.evidence(label)) for label,rows in groups.items()}
+    if per_item:
+        individual.update((key,signals[label]) for key,label in labels.items())
+        return individual
+    return signals
 
 
 def terms(conn, uid, now, signals, shop):
@@ -330,6 +348,52 @@ def arrange(entries):
         result.append(key)
         placed.add(key)
     return result
+
+
+def order_growth(rows, days, *, signals, now):
+    """只重排普通列表可比的正增长商品。原始读数及重点观察使用的数组保持原样。"""
+    def bucket(row):
+        change = row['change'].get('want_count')
+        if not change or change['delta'] <= 0:
+            return None
+        # 完整时段同组，短观测只与相同小时跨度比较。入库至今使用实测累计净增。
+        return heat.change_order(change,days)[:2] if days else ('entry',)
+
+    ordered = []
+    for group, matches in groupby(rows, key=bucket):
+        batch = list(matches)
+        if group is None or len(batch) < 2:
+            ordered.extend(batch)
+            continue
+        # 输入已按净增降序。同组最高值用于压缩极端增量，小样本不放大微弱增长。
+        scale = math.log1p(max(40, batch[0]['change']['want_count']['delta']))
+        by_id = {}
+        entries = []
+        for index, row in enumerate(batch):
+            key = row['item']
+            by_id[key] = row
+            change = row['change']['want_count']
+            sig = signals.get(key) if 0 <= now-change['to'] <= heat.FRESH else None
+            sig = sig or Signal()
+            # 少数新增想要容易受偶然波动影响。净增四个时采用一半旁证分，单次新增不占探索位。
+            delta = change['delta']
+            score = 25 * math.log1p(delta) / scale + sig.support * delta / (delta + 4)
+            entries.append((key, replace(sig, score=score, new=sig.new and delta>=2), index))
+        ordered.extend(by_id[key] for key in arrange(entries))
+    return ordered
+
+
+def recent_growth(conn, uid, opts, now, database):
+    """与复查共享本地实测样本，读取时计算一次，部分复查也能立即反映在排序中。"""
+    series = heat.recent_samples(conn,uid,now)
+    rank = None
+    if opts['sort'] == 'want_count' and series:
+        # 历史和主动导入不受新采集的限价约束。只有核验过的网盘商品参与市场评分。
+        signals = market(conn,uid,dict(opts,minimum='',maximum=''),now,shop(database,uid,now),
+                         series=series,per_item=True)
+        rank = partial(order_growth, signals=signals, now=now)
+    return heat.state(conn,uid,now,opts['minimum'],opts['maximum'],opts['sort'],
+                      series=series,rank_growth=rank)
 
 
 def prioritize(conn, uid, opts, now, shop):
