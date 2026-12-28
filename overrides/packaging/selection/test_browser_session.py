@@ -139,3 +139,44 @@ class BrowserSessionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(self.reader.PlatformStop):
                 await self.reader.expand_cards(None,[],seeds)
             self.assertEqual(fetch.await_count,2)
+
+    async def test_topic_search_stays_on_platform_and_preserves_verified_stops(self):
+        urls=[]
+        tab=MagicMock()
+        @asynccontextmanager
+        async def page():
+            yield tab
+        async def goto(url,**kwargs):
+            tab.url=url
+            urls.append(url)
+            return types.SimpleNamespace(status=200)
+        tab.goto=goto
+        links=tab.locator.return_value
+        links.first.wait_for=AsyncMock()
+        links.inner_text=AsyncMock(return_value='匹配的商品')
+        links.evaluate_all=AsyncMock(return_value=[dict(url='https://www.goofish.com/item?id=123456'),
+            dict(url='https://www.goofish.com/item?id=876543'),dict(url='https://example.org/item?id=123451')])
+        home=[dict(item_id='123456')]
+        with patch.object(self.reader.asyncio,'sleep',new_callable=AsyncMock):
+            for bad in (['https://example.org/'],['测试资料1234567'],['天文课件']*3):
+                with self.assertRaises(ValueError):
+                    await self.reader.query_cards(page,bad,home)
+            self.assertFalse(urls)
+            await self.reader.query_cards(page,['天文课件','地理课件'],home)
+            self.assertEqual([r['item_id'] for r in home],['123456','876543'])
+            self.assertEqual(home[-1]['origin'],'query')
+            self.assertEqual(len(urls),2)
+            self.assertTrue(all(x.startswith('https://www.goofish.com/search?q=') for x in urls))
+            links.inner_text=AsyncMock(return_value='暂无相关结果')
+            empty=[]
+            await self.reader.query_cards(page,['天文课件'],empty)
+            self.assertFalse(empty)
+            links.inner_text=AsyncMock(return_value='安全验证')
+            with self.assertRaises(self.reader.PlatformStop):
+                await self.reader.query_cards(page,['天文课件','地理课件'],empty)
+            self.assertEqual(len(urls),4)
+            tab.goto=AsyncMock(return_value=types.SimpleNamespace(status=429))
+            with self.assertRaises(self.reader.PlatformStop) as err:
+                await self.reader.query_cards(page,['天文课件','地理课件'],empty)
+            self.assertEqual(err.exception.code,'RATE_LIMITED')
+            self.assertEqual(tab.goto.await_count,1)

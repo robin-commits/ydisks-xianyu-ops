@@ -23,6 +23,8 @@ class ChatBadgeTests(unittest.TestCase):
                 ('a','one',160,'已发送','outgoing','text',2,180),
                 ('a','one',200,'[你已发货]','incoming','system',2,210);
         """)
+        self.db.execute("ALTER TABLE chat_messages ADD COLUMN status TEXT DEFAULT 'sent'")
+        self.db.execute("ALTER TABLE chat_messages ADD COLUMN sender_id TEXT DEFAULT 'a'")
         self.db.execute(trigger())
 
     def sync(self, count, expected, text='[你已发货]', stamp=200):
@@ -39,9 +41,28 @@ class ChatBadgeTests(unittest.TestCase):
             self.sync(n,0)
         self.assertEqual(before,list(self.db.execute('SELECT * FROM chat_messages')))
 
+    def test_replied_on_another_device(self):
+        self.db.execute("INSERT INTO chat_messages VALUES('a','one',250,'来信','incoming','text',0,0,'received','x')")
+        self.db.execute("INSERT INTO chat_messages VALUES('a','one',300,'答复','outgoing','text',0,0,'sent','a')")
+        self.sync(1,1,'答复',300)  # 自动回复、代发都不能替用户阅读。
+        self.db.execute("UPDATE chat_messages SET read_status=2,read_at=310 WHERE sent_at=250")
+        self.sync(1,0,'答复',300)
+        self.sync(1,0,'答复',300)
+        self.sync(1,1,'答复',301)
+        self.sync(1,1,'其他内容',300)
+        self.db.execute("UPDATE chat_messages SET status='failed' WHERE sent_at=300")
+        self.sync(1,1,'答复',300)
+        self.db.execute("UPDATE chat_messages SET status='sent' WHERE sent_at=300")
+        self.db.execute("INSERT INTO chat_messages VALUES('a','one',320,'新来信','incoming','text',0,0,'received','x')")
+        self.sync(1,1,'答复',300)
+        self.sync(1,1,'新来信',320)
+
+    def test_outgoing_only_with_system_cards_cannot_clear(self):
+        self.sync(1,1,'已发送',160)
+
     def test_unread_buyer(self):
         for at in [180,200,210]:
-            self.db.execute("INSERT INTO chat_messages VALUES('a','one',?,'新消息','incoming','text',0,0)",(at,))
+            self.db.execute("INSERT INTO chat_messages(cookie_id,chat_id,sent_at,content,direction,message_type,read_status,read_at) VALUES('a','one',?,'新消息','incoming','text',0,0)",(at,))
             self.sync(1,1)
             self.db.execute("UPDATE chat_messages SET read_status=2,read_at=230 WHERE message_type='text'")
             self.sync(1,0)

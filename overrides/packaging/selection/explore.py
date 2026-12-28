@@ -145,7 +145,7 @@ def growth(conn, uid, key, now):
     return rows[0][1] - base[1]
 
 
-def seeds(conn, uid, opts, now, paid=(), proven=(), quality=None):
+def seeds(conn, uid, opts, now, paid=(), proven=(), quality=None, shop=None, signals=None):
     """从合格商品中选不同卖家，兼顾成交方向、有效来源、未探访或久未探访的方向。"""
     previous = {r['seller']: r for r in conn.execute(
         'SELECT * FROM selection_probes WHERE uid=?', (uid,))}
@@ -153,6 +153,8 @@ def seeds(conn, uid, opts, now, paid=(), proven=(), quality=None):
     for p in inventory(conn, uid, opts):
         seller, key = str(p.get('seller_id') or ''), p['item_id']
         if p['ignored'] or not re.fullmatch('[0-9]{1,24}', seller) or not ITEM.fullmatch(key):
+            continue
+        if shop and shop.owns(p):
             continue
         last = previous.get(seller)
         if last and last['at'] > now - 21600:
@@ -165,6 +167,11 @@ def seeds(conn, uid, opts, now, paid=(), proven=(), quality=None):
         score = (10 * (sale if fresh else 0) + 10 * ((quality or {}).get(seller, 1) - 1)
                  + min(5, math.log1p(max(0, change))) + .4 * math.log1p(p.get('want_count') or 0)
                  - 3 * bool(last and last['item'] == key))
+        if signals:
+            from opportunity import topic
+            signal = signals.get(topic(p['title']))
+            if signal:
+                score += signal.score / 5
         candidates.append((seller, key, ident, score, last['at'] if last else 0))
     chosen, topics = [], []
     while candidates and len(chosen) < MAX_LEADS:
@@ -187,16 +194,19 @@ def seed(conn, uid, opts, now, paid=()):
     return next(iter(seeds(conn, uid, opts, now, paid)), None)
 
 
-def plan(cards, ids, opts, proven=(), familiar=(), shares=None, lead_count=1):
+def plan(cards, ids, opts, proven=(), familiar=(), shares=None, lead_count=1,
+         *, query_count=0, peer_count=0, signals=None):
     """按入口权重交错安排核验。入口缺货时，名额自动分给其他仍有候选的入口。"""
     shares = shares or BASE_SHARES
+    if query_count:
+        shares = {**{k:.7*v for k,v in shares.items()},'query':.30}
     by_id = {c['item_id']: c for c in cards}
     pools = defaultdict(list)
     info, outside = {}, []
     for key in dict.fromkeys(ids):
         card = by_id[key]
         origin = card.get('origin', 'home')
-        if origin not in BASE_SHARES:
+        if origin not in shares:
             continue
         title = card.get('title') or ''
         ident = identity(title)
@@ -208,6 +218,11 @@ def plan(cards, ids, opts, proven=(), familiar=(), shares=None, lead_count=1):
                  + 5 * matches(ident, proven) + min(5, math.log1p(card.get('interest') or 0))
                  - 6 * familiar_title - 15 * bool(EXCLUDED.search(title))
                  - 8 * ('夸克' in title and not baidu))
+        if signals:
+            from opportunity import topic
+            signal = signals.get(topic(title))
+            if signal:
+                score += signal.score/6
         priced = card.get('price') not in (None, '')
         if priced and not within_price(card, opts):
             outside.append((-score, key))
@@ -215,7 +230,7 @@ def plan(cards, ids, opts, proven=(), familiar=(), shares=None, lead_count=1):
         info[key] = (score + 3 * priced, ident, familiar_title, card.get('lead'))
         pools[origin].append(key)
 
-    budget = min(38, PAGE_BUDGET - 1 - 2 * lead_count)
+    budget = max(0, min(38, PAGE_BUDGET - 1 - 2 * lead_count - query_count) - peer_count)
     picked, topics = [], []
     counts, leads = Counter(), Counter()
     while len(picked) < budget and pools:
@@ -238,4 +253,5 @@ def plan(cards, ids, opts, proven=(), familiar=(), shares=None, lead_count=1):
             del pools[origin]
     # 仅用剩余名额抽查标价与实价不一致的卡片，所有入口合计最多两件。
     picked.extend(k for _, k in sorted(outside)[:min(SPOT_CHECKS, budget-len(picked))])
-    return picked, {k: SOURCES[by_id[k].get('origin', 'home')] for k in picked}
+    labels = dict(SOURCES,query='主题拓展')
+    return picked, {k: labels[by_id[k].get('origin', 'home')] for k in picked}

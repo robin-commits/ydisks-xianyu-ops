@@ -91,6 +91,49 @@ def scoped_storage_state(state):
                          and allowed(urlsplit(row.get('origin', '')).hostname or '')])
 
 
+async def query_cards(open_page, queries, home):
+    """只读取同域搜索首屏。无结果时不把推荐卡片当作该主题的需求。"""
+    from urllib.parse import quote, parse_qs
+    if not isinstance(queries,list) or len(queries)>2 or any(
+            not isinstance(q,str) or not re.fullmatch('[a-zA-Z0-9一-鿿]{4,22}',q)
+            or re.search('[0-9]{5}',q) for q in queries):
+        raise ValueError('主题无效')
+    seen = {r['item_id'] for r in home}
+    for q in dict.fromkeys(queries):
+        await asyncio.sleep(3)
+        async with open_page() as page:
+            try:
+                response = await page.goto('https://www.goofish.com/search?q='+quote(q),
+                                           wait_until='domcontentloaded')
+                code = response.status if response else 0
+                if code in (401,403,429):
+                    raise PlatformStop({401:'LOGIN_REQUIRED',403:'PLATFORM_ACCESS_DENIED',429:'RATE_LIMITED'}[code])
+                if code>=400:
+                    continue
+                links = page.locator('a[href*="/item?"],a[href^="item?"]')
+                await links.first.wait_for(state='attached',timeout=8000)
+            except BrowserTimeout:
+                if '/login' in urlsplit(page.url).path:
+                    raise PlatformStop('LOGIN_REQUIRED')
+                continue
+            url = urlsplit(page.url)
+            if url.hostname!='www.goofish.com' or '/login' in url.path:
+                raise PlatformStop('LOGIN_REQUIRED')
+            if url.path.rstrip('/')!='/search' or parse_qs(url.query).get('q')!=[q]:
+                continue
+            text = await page.locator('body').inner_text(timeout=2000)
+            if DENIED.search(text):
+                raise PlatformStop('VERIFY_REQUIRED')
+            if re.search('没有找到相关|暂无相关|未找到相关|换个关键词',text):
+                continue
+            raw = await links.evaluate_all('''nodes => nodes.slice(0,40).map(a=>({url:a.href,text:a.innerText,
+                alt:a.querySelector('img')?.alt||''}))''')
+            for card in cards_from_links(raw):
+                if card['item_id'] not in seen:
+                    home.append(dict(card,origin='query'))
+                    seen.add(card['item_id'])
+
+
 async def linked_cards(open_page,seed):
     """只看已渲染的闲鱼商品链接，不翻页，不执行搜索。"""
     if not re.fullmatch('[0-9]{6,24}',seed['item']) or not re.fullmatch('[0-9]{1,24}',seed['seller']):
@@ -200,6 +243,8 @@ async def read(job):
                     result = dict(rows=cards_from_links(raw),stopped=None)
                 if job.get('explore'):
                     await expand_cards(goofish_page, result['rows'], job['explore'])
+                if job.get('queries'):
+                    await query_cards(goofish_page, result['rows'], job['queries'])
             elif job["mode"] == 'detail_batch':
                 result = await read_batch(job)
                 complete = complete and not result['stopped'] and len(result['rows']) == len(job['ids'])

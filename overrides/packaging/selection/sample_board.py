@@ -8,6 +8,8 @@ import resource_match
 from market import DEFAULT, HEAT_METRICS, cloud_delivery_evidence, direct_id, file_evidence, within_price
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS selection_priority(
+ uid INTEGER NOT NULL,item TEXT NOT NULL,position INTEGER NOT NULL,PRIMARY KEY(uid,item));
 CREATE TABLE IF NOT EXISTS sample_recent(
  uid INTEGER NOT NULL,item TEXT NOT NULL,fingerprint TEXT NOT NULL,checked INTEGER NOT NULL,
  PRIMARY KEY(uid,item));
@@ -67,7 +69,7 @@ def cards_from_links(links):
     return list(cards.values())
 
 
-def detail_plan(conn, uid, cards, opts, now):
+def detail_plan(conn, uid, cards, opts, now, *, peers=None):
     # 数据按用户合并。复查负责已保存的商品，未取到详情的卡片下次仍可尝试。
     known = {r[0] for r in conn.execute("""SELECT item FROM collection_history WHERE uid=?1
         UNION SELECT item FROM selection_origins WHERE uid=?1
@@ -80,13 +82,18 @@ def detail_plan(conn, uid, cards, opts, now):
     priorities, fingerprints = {}, {}
     stats = dict(homepage=len(unique), archived=0, recent=0, unavailable=0, price=0, delivery=0, missing=0)
     for key, card in unique.items():
-        if key in known or resource_match.title_key(card) in archived:
+        if key in known:
             stats['archived'] += 1
             continue
         fields = [card.get('title'), card.get('price'), opts['minimum'], opts['maximum']]
         fingerprint = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
         if rejected.get(key) == fingerprint:
             stats['recent'] += 1
+            continue
+        if resource_match.title_key(card) in archived:
+            if peers is not None:
+                peers.append(card)
+            stats['archived'] += 1
             continue
         outside = bool(card.get('price')) and not within_price(card, opts)
         clue = 0 if cloud_delivery_evidence(card) else 1 if file_evidence(card) else 2
@@ -97,6 +104,8 @@ def detail_plan(conn, uid, cards, opts, now):
     for key in sorted(priorities, key=priorities.get):
         title = resource_match.title_key(unique[key])
         if title and title in titles:
+            if peers is not None:
+                peers.append(unique[key])
             continue
         titles.add(title)
         picked.append(key)
@@ -190,6 +199,9 @@ def board(conn,uid,opts,page=1,*,ranked_ids=None):
     page=min(page,max(1,(products+PAGE_SIZE-1)//PAGE_SIZE))
     eligible=missing=0
     keys=[opts['sort'],*(m for m in HEAT_METRICS if m!=opts['sort'])]
+    positions = {}
+    if keys[0]=='want_count':
+        positions = dict(conn.execute('SELECT item,position FROM selection_priority WHERE uid=?',(uid,)))
     def scored():
         nonlocal eligible,missing
         for row in conn.execute("""SELECT p.body,coalesce(e.available,1) available FROM products p
@@ -209,7 +221,7 @@ def board(conn,uid,opts,page=1,*,ranked_ids=None):
             if ranked_ids is not None:
                 ranked_ids.add(item['item_id'])
             # 排序堆只保留指标和商品 ID，完整描述与图片仅为当前页读取。
-            yield board_key(item,keys),evidence
+            yield (positions.get(item['item_id'],len(positions)),*board_key(item,keys)),evidence
     top=heapq.nsmallest(page*PAGE_SIZE,scored(),key=lambda entry:entry[0])
     pages=max(1,(eligible-missing+PAGE_SIZE-1)//PAGE_SIZE)
     page=min(page,pages)

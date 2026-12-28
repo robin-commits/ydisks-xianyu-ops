@@ -17,6 +17,7 @@ import heat_history
 import trials
 import today
 import explore
+import opportunity
 from market import (DEFAULT, ITEM, HEAT_METRICS, BatchTimeout, PlatformStop, STOP_REASONS, product, read_platform, resolve, strategy,
                     cloud_delivery_evidence, rank)
 
@@ -87,6 +88,7 @@ def setup():
                         cache_detail(conn,uid,account,item)
         conn.executescript(heat_history.SCHEMA)
         conn.executescript(explore.SCHEMA)
+        conn.executescript(opportunity.SCHEMA)
         trials.setup(conn)
         # 已安装实例仅在旧视图缺少移除条件时重建视图，不改原始采集记录。
         view=conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='sample_visible_history'").fetchone()
@@ -771,7 +773,9 @@ def review_heat(uid, scheduled, job_id=None, account=None):
             time.sleep(3)
     if not stopped and submitted == len(ids) and recorded:
         with db() as conn:
-            sample_board.prune_history(conn,uid,int(time.time()),protected_history)
+            end = int(time.time())
+            sample_board.prune_history(conn,uid,end,protected_history)
+            opportunity.prioritize(conn,uid,opts,end,opportunity.shop(PUBLISH_DATABASE,uid,end))
     message = f'已记录 {recorded}/{len(ids)} 件商品'
     if stopped:
         message += ' · '+stopped
@@ -799,17 +803,27 @@ def collect_sample(uid,opts,account=None):
             outcomes=()
         paid,proven,familiar=explore.demand(conn,uid,outcomes)
         shares,quality=explore.feedback(conn,uid,opts,now)
-        seeds=explore.seeds(conn,uid,opts,now,paid,proven,quality)
+        shop=opportunity.shop(PUBLISH_DATABASE,uid,now)
+        signals=opportunity.market(conn,uid,opts,now,shop)
+        queries=opportunity.terms(conn,uid,now,signals,shop)
+        seeds=explore.seeds(conn,uid,opts,now,paid,proven,quality,shop,signals)
     # 在同一会话覆盖不同方向，一旦受限，整轮停止，不切换账号。
     extra={'explore':seeds[0] if len(seeds)==1 else seeds} if seeds else {}
+    if queries:
+        extra['queries']=queries
     account,cards,stop=read_batch(uid,mode='recommendations',expected_account=account,**extra)
     if stop:
         with db() as conn:
             conn.execute('INSERT OR REPLACE INTO sample_holds VALUES(?,?)',(uid,stop))
         return stop,'blocked'
     with db() as conn:
-        ids,fingerprints,stats=sample_board.detail_plan(conn,uid,cards,opts,int(time.time()))
-        ids,origins=explore.plan(cards,ids,opts,proven,familiar,shares,len(seeds))
+        duplicates=[]
+        cards=[card for card in cards if card['item_id'] not in shop.items]
+        ids,fingerprints,stats=sample_board.detail_plan(conn,uid,cards,opts,int(time.time()),peers=duplicates)
+        peers=opportunity.controls(conn,uid,opts,now,duplicates,shop)
+        ids,origins=explore.plan(cards,[k for k in ids if k not in peers],opts,proven,familiar,shares,
+                                 len(seeds),query_count=len(queries),peer_count=len(peers),signals=signals)
+        opportunity.record_queries(conn,uid,now,queries)
         if seeds:
             seller=sum(c.get('origin')=='seller' for c in cards)
             related=sum(c.get('origin')=='related' for c in cards)
@@ -820,8 +834,11 @@ def collect_sample(uid,opts,account=None):
                               sum(c.get('origin')=='seller' for c in group),
                               sum(c.get('origin')=='related' for c in group)))
     details=[]
-    for start in range(0,len(ids),sample_board.DETAIL_BATCH_SIZE):
-        batch=ids[start:start+sample_board.DETAIL_BATCH_SIZE]
+    comparisons=[]
+    # 对照链接只供后台比较，不影响用户可见的新商品详情计数。
+    requested=ids+peers
+    for start in range(0,len(requested),sample_board.DETAIL_BATCH_SIZE):
+        batch=requested[start:start+sample_board.DETAIL_BATCH_SIZE]
         time.sleep(3)
         try:
             account,rows,stop=read_batch(uid,mode='detail_batch',expected_account=account,ids=batch,spaced=True)
@@ -830,7 +847,8 @@ def collect_sample(uid,opts,account=None):
             break
         if any(item['item_id'] not in batch for item in rows):
             raise ValueError('推荐商品 ID 不匹配')
-        details.extend({item['item_id']:item for item in rows}.values())
+        for key,item in {item['item_id']:item for item in rows}.items():
+            (comparisons if key in peers else details).append(item)
         with db() as conn:
             conn.execute("UPDATE jobs SET message=? WHERE uid=? AND kind='sample' AND state='running'",
                          (f"采集账号 {account} · 多来源去重 {stats['homepage']} 件，已读取详情 {len(details)}/{len(ids)} 件",uid))
@@ -838,6 +856,11 @@ def collect_sample(uid,opts,account=None):
             break
     captured=int(time.time())
     with db() as conn:
+        for row in comparisons:
+            if sample_board.eligible_evidence(row,opts):
+                opportunity.observe_peer(conn,uid,row,captured,shop)
+            else:
+                conn.execute('DELETE FROM selection_peer WHERE uid=? AND item=?',(uid,row['item_id']))
         # 成功空轮和已取回的部分结果原子换榜，读取失败时保留上一轮。
         if not ids or details:
             conn.execute('UPDATE collection_history SET current=0 WHERE uid=? AND current=1',(uid,))
@@ -848,6 +871,9 @@ def collect_sample(uid,opts,account=None):
                 conn.execute('INSERT OR REPLACE INTO sample_recent VALUES(?,?,?,?)',
                              (uid,key,fingerprints[key],captured))
             for item in details:
+                if shop.owns(item):
+                    defer(item['item_id'])
+                    continue
                 evidence,reason=sample_board.screen(item,opts)
                 if evidence:
                     candidates.append(item)
@@ -857,6 +883,7 @@ def collect_sample(uid,opts,account=None):
             # 同事务复核历史和新详情，拒绝项不写入商品、观测、来源或下轮历史。
             for item,original in sample_board.distinct_details(conn,uid,opts,candidates):
                 if original:
+                    opportunity.observe_peer(conn,uid,item,captured,shop)
                     defer(item['item_id'])
                     continue
                 if item.get(opts['sort']) is None:
@@ -866,6 +893,7 @@ def collect_sample(uid,opts,account=None):
                 store_reading(conn,uid,item,captured,source,opts,current=True)
                 conn.execute('INSERT OR IGNORE INTO selection_origins VALUES(?,?,?,?)',(uid,item['item_id'],source,captured))
             sample_board.prune_history(conn,uid,captured,protected_history)
+            opportunity.prioritize(conn,uid,opts,captured,shop)
         if stop and stop!='本次采集详情读取超时':
             conn.execute('INSERT OR REPLACE INTO sample_holds VALUES(?,?)',(uid,stop))
         else:
@@ -873,6 +901,7 @@ def collect_sample(uid,opts,account=None):
         ranked_ids=set()
         summary=sample_board.board(conn,uid,opts,ranked_ids=ranked_ids)
         if not ids or details:
+            opportunity.outcomes(conn,uid,PUBLISH_DATABASE,captured,ranked_ids)
             # 与榜单及采集时间同事务保存原始筛选数量，失败时沿用原榜对应的统计。
             conn.execute('INSERT OR REPLACE INTO sample_collection_counts VALUES(?,?,?,?,?,?)',
                          (uid,captured,stats['homepage'],len(ids),len(details),summary['eligible']-summary['missing']))
@@ -889,6 +918,8 @@ def collect_sample(uid,opts,account=None):
         message=message.replace('首页去重','合计去重')
         message+=' · '+ '，'.join(label+'核验 '+str(sum(origins[r['item_id']]==label for r in details))+' 件'
                                    for label in explore.SOURCES.values())
+    if queries:
+        message+=f" · 主题拓展 {len(queries)} 个，核验 {sum(origins[r['item_id']]=='主题拓展' for r in details)} 件"
     if len(details)<len(ids):
         message+=f'，详情未获取 {len(ids)-len(details)} 件'
     if details:

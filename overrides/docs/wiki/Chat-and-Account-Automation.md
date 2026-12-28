@@ -8,7 +8,7 @@ Open Chat to see an account tab at the top. Each account has an isolated convers
 
 Press Enter to confirm an input method candidate without sending the draft. Press Enter again to send, or Shift + Enter for a new line.
 
-When syncing a conversation, the server checks the last incoming message for that account. It clears a stale badge only if the time and content match a read message, no buyer messages are unread, and the number of messages read since the conversation was last cleared covers the badge count. Otherwise the badge stays visible.
+The server matches the time and content of the last message in the same account and conversation. A read incoming message qualifies. A successfully sent text reply also qualifies if an earlier incoming user message was read after the last clear and no incoming message has arrived at or after the reply. Both cases require enough read records after the clear and no unread user messages. An automatic reply alone never marks a message as read.
 
 The current browser tab remembers up to 128 viewed conversations and their latest message times. It stores no chat text. When you switch accounts or refresh, the account badge and sidebar ignore stale counts for an unchanged last message. New buyer messages still trigger alerts.
 

@@ -320,13 +320,24 @@ func (s *ChatStore) DeleteEmptySessions(ctx context.Context, cookieID string) er
 }
 
 // readBadgeEvidence 按末条时间、内容、平台红点数和末条时间依次绑定。
-// 只有末条入站消息已读、没有任何未读买家消息且清空后的已读记录足以解释红点才归零。
+// 匹配已读来信或已成功发送的回复。出站消息的已读状态属于对方，不能用来判断我方是否已读。
+// 仅有回复不能消除红点，还要求无未读来信且清空后的已读记录足够。
 // 与摘要在同一次更新中判断，避免查询后到达的新消息被旧平台红点盖掉。
 const readBadgeEvidence = `EXISTS (
  SELECT 1 FROM chat_messages m
  WHERE m.cookie_id=chat_sessions.cookie_id AND m.chat_id=chat_sessions.chat_id
- AND m.sent_at=? AND m.content=? AND m.direction='incoming'
- AND m.read_status=2 AND m.read_at>0
+ AND m.sent_at=? AND m.content=?
+ AND ((m.direction='incoming' AND m.read_status=2 AND m.read_at>0)
+   OR (m.direction='outgoing' AND m.message_type='text' AND m.status='sent'
+       AND m.sender_id=m.cookie_id
+       AND EXISTS (SELECT 1 FROM chat_messages prev
+         WHERE prev.cookie_id=m.cookie_id AND prev.chat_id=m.chat_id
+         AND prev.direction='incoming' AND prev.message_type<>'system'
+         AND prev.sent_at>chat_sessions.messages_cleared_at AND prev.sent_at<m.sent_at
+         AND prev.read_status=2 AND prev.read_at>0)
+       AND NOT EXISTS (SELECT 1 FROM chat_messages later
+         WHERE later.cookie_id=m.cookie_id AND later.chat_id=m.chat_id
+         AND later.direction='incoming' AND later.sent_at>=m.sent_at)))
 )
 AND NOT EXISTS (
  SELECT 1 FROM chat_messages m

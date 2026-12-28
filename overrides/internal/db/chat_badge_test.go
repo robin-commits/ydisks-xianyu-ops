@@ -92,4 +92,16 @@ func TestChatBadgeReplay(t *testing.T) {
 	}
 	syncBadge(account, "新消息", 202, 2, 2)
 	syncBadge(account, "新消息", 202, 0, 0)
+	// 只有对方读了我的回复，不能证明我已阅读他的上一条来信。
+	save(ChatMessage{MessageKey: "query", Direction: "incoming", MessageType: "text", Content: "咨询", SentAt: 250}, true)
+	save(ChatMessage{MessageKey: "response", Direction: "outgoing", SenderID: account, Status: "sent", MessageType: "text", Content: "答复", SentAt: 300}, false)
+	syncBadge(account, "答复", 300, 1, 1)
+	// err 表示用户确认已读后的持久化错误。
+	if err := store.Chats.MarkRead(ctx, owner, account, session.ChatID); err != nil {
+		t.Fatal(err)
+	}
+	syncBadge(account, "答复", 300, 1, 0)
+	syncBadge(account, "答复", 300, 1, 0)
+	save(ChatMessage{MessageKey: "later", Direction: "incoming", MessageType: "text", Content: "追问", SentAt: 320}, true)
+	syncBadge(account, "追问", 320, 1, 1)
 }
