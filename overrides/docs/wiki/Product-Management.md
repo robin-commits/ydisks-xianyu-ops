@@ -94,6 +94,10 @@ A deployment operator must obtain a complete active-listing snapshot and its ind
 
 ### Recent growth
 
+Select the score beneath a positive wants gain to see the five contributions and their evidence. The score orders comparable listings within the same group. It cannot predict a conversion rate. Demand uses the log of one plus the gain, scaled by the log of one plus the group's highest gain with a minimum reference gain of 40. The other contributions are multiplied by the gain divided by the gain plus four. Displayed tenths add up to the rounded total. Ranking uses full precision.
+
+Up to two labels summarize each score. Exploration marks only listings actually moved forward by a reserved slot. Seller validation requires positive gains from multiple independent sellers in comparable daily windows without excessive concentration. Filtering out published listings retains scores and labels. The watchlist hides scores and orders listings by observed change.
+
 With the default wants sort, the regular list ranks positive gains within each comparable group for 24 hours, 3 days, 7 days and since entry. The demand component uses each listing's actual gain in the selected interval. Other factors include simultaneous growth across independent sellers, competition in the observed sample, novelty, recent acceleration and the owner's last 30 days of sales. Small gains reduce the influence of those factors. Listings without an identified topic can still rank on their own gain and acceleration. Every fifth spot in a group can feature an emerging topic with at least two new wants. The displayed counts and dates remain the original observations. Explicit saves and views sorts use the selected net change.
 
 **Since entry** compares the first available reading for each metric at or after entry with the latest observation. Missing readings are never treated as zero. The first readings and the latest snapshot remain available when ordinary snapshots expire after 30 days. The dates shown on each row are the actual comparison times.

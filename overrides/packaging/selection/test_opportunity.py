@@ -197,7 +197,17 @@ class OpportunityTests(unittest.TestCase):
                 self.assertEqual(actual['history_ids'][key],['410000']+base['history_ids'][key][:-1])
                 if key!='entry':
                     self.assertEqual(actual['rising_windows'][key][0]['item'],'410000')
-            self.assertEqual(service.compact_heat(actual)['history_ids'],actual['history_ids'])
+            info=actual['growth_evidence']['410000']
+            self.assertEqual((info['measured'],info['rising'],info['verified']),(3,3,True))
+            for days,window in actual['growth_scores'].items():
+                self.assertEqual(len(window),11)
+                self.assertEqual(window['410000']['peak'],20)
+                self.assertGreater(window['410000']['points'][2],0)
+                for value in window.values():
+                    self.assertAlmostEqual(value['total'],sum(value['points']))
+            compact=service.compact_heat(actual)
+            for name in ('history_ids','growth_scores','growth_evidence'):
+                self.assertEqual(compact[name],actual[name])
             self.assertFalse(service.state(c,2)['heat_history']['history_ids']['1'])
 
     def test_growth_short_and_nonpositive_preserve_groups_and_weak_signals_shrink(self):
@@ -213,6 +223,36 @@ class OpportunityTests(unittest.TestCase):
         # 入库窗口可显示陈旧读数，但陈旧商品不能借用同一主题的近期评分。
         old=[row('a',20),row('b',19,age=2*DAY)]
         self.assertEqual(op.order_growth(old,None,signals=signals,now=NOW),old)
+
+    def test_score_details_for_single_short_stale_and_unscored_rows(self):
+        def row(key,delta,hours=24,age=0):
+            return dict(item=key,change={'want_count':{'from':NOW-hours*HOUR-age,'to':NOW-age,'delta':delta}})
+        rows=[row('a',18),row('b',0),row('c',-1),row('d',8,4),dict(item='e',change={})]
+        actual={}
+        signals={k:op.signal([history(k,8,2)],NOW,1) for k in 'abcd'}
+        self.assertEqual(op.order_growth(rows,1,signals=signals,now=NOW,scores=actual),rows)
+        self.assertEqual(set(actual['1']),{'a','d'})
+        self.assertEqual(actual['1']['d']['peak'],8)
+        self.assertEqual(actual['1']['d']['points'][4],10)
+        op.order_growth([row('a',90,age=2*DAY)],None,signals=signals,now=NOW,scores=actual)
+        self.assertTrue(actual['entry']['a']['stale'])
+        self.assertEqual(actual['entry']['a']['points'],[25,0,0,0,0])
+        self.assertNotIn('stale',actual['1']['a'])
+
+    def test_only_actual_exploration_promotions_marked_and_totals_reconcile(self):
+        rows=[dict(item=str(n),change={'want_count':{'from':NOW-DAY,'to':NOW,'delta':14-n}})
+              for n in range(1,14)]
+        signals={k:op.Signal(new=True) for k in ('5','12','13')}
+        scores={}
+        ordered=op.order_growth(rows,1,signals=signals,now=NOW,scores=scores)
+        self.assertEqual([ordered[i]['item'] for i in (4,9)],['5','12'])
+        self.assertEqual([k for k,r in scores['1'].items() if r.get('explore')],['12'])
+        sig=op.signal([history('a',13,2),history('b',3,0),history('c',2,1)],NOW,.68)
+        for delta in [1,2,3,12,22,44,183,1000]:
+            points=op.score_parts(17.41+sig.support*delta/(delta+4),17.41,sig,delta)
+            self.assertAlmostEqual(sum(points),round(10*(17.41+sig.support*delta/(delta+4)))/10)
+            for x,raw in zip(points[1:],sig.parts):
+                self.assertLess(abs(x-raw*delta/(delta+4)),.101)
 
     def test_growth_explicit_metrics_skip_scoring_and_never_guess_missing_topics(self):
         with service.db() as c:

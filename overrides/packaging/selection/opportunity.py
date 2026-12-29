@@ -169,6 +169,14 @@ class Signal:
     new: bool = False
     # 除需求外的四项得分。升温页用单件在所选窗口的净增替换主题需求，避免重复计分。
     support: float = 0
+    # 保存实际使用的分项，供升温页解释同一次排序。各窗口共享卖家和成交样本。
+    parts: tuple = (0,0,0,0)
+    paired: int = 0
+    faster: int = 0
+    label: str = ''
+    tested: int = 0
+    sold: int = 0
+    paid: int = 0
 
 
 def signal(records, now, sales, *, known_topic=True):
@@ -185,7 +193,7 @@ def signal(records, now, sales, *, known_topic=True):
         if seller not in deltas or value[:2] > deltas[seller][:2]:
             deltas[seller] = value
     if not sellers:
-        return Signal(score=round(15*sales,3), support=15*sales)
+        return Signal(score=round(15*sales,3), support=15*sales, parts=(0,0,0,15*sales))
     # 只比较终点落在同一批次附近的完整日窗口。不同卖家的同一波增长不重复叠加。
     end = max((v[1] for v in deltas.values()),default=0)
     measured = [v for v in deltas.values() if end-v[1]<=heat.TOLERANCE]
@@ -207,10 +215,13 @@ def signal(records, now, sales, *, known_topic=True):
     supply = entrants/max(1,n-entrants)
     pace = 1 if paired and growth>supply else .75 if paired else .8
     competition = confidence*min(1, 5/n)*shared*min(1,total/(entrants+1))*pace
-    accel = sum(1 for w,t,a in measured if w>0 and a is not None and a>0)/max(1,seen)
+    faster = sum(1 for w,t,a in measured if w>0 and a is not None and a>0)
+    accel = faster/max(1,seen)
     early = .4*new + .6*accel
-    support = 25*competition + 20*breadth + 15*early + 15*sales
-    return Signal(n,seen,r,total,int(r>=2 and shared>=.25),round(25*demand+support,3),new,support)
+    parts = (25*competition,20*breadth,15*early,15*sales)
+    support = sum(parts)
+    return Signal(n,seen,r,total,int(r>=2 and shared>=.25),round(25*demand+support,3),new,support,
+                  parts=parts,paired=len(paired),faster=faster)
 
 
 def market(conn, uid, opts, now, shop, *, series=None, per_item=False):
@@ -256,6 +267,9 @@ def market(conn, uid, opts, now, shop, *, series=None, per_item=False):
             groups[label].append((seller,samples[0]['at'],samples))
     signals = {label:signal(rows,now,shop.evidence(label)) for label,rows in groups.items()}
     if per_item:
+        for label, sig in signals.items():
+            sig.label = label
+            sig.tested, sig.sold, sig.paid = shop.tested[label], shop.sold[label], shop.paid[label]
         individual.update((key,signals[label]) for key,label in labels.items())
         return individual
     return signals
@@ -330,7 +344,7 @@ def controls(conn, uid, opts, now, duplicates, shop):
     return list(dict.fromkeys(due[:1]+fresh[:1]+due[1:]+fresh[1:]))[:2]
 
 
-def arrange(entries):
+def arrange(entries, *, promoted=None):
     """在分页前每五个位置留一个给新方向，名额没有合适候选时自动补齐。"""
     ordered = sorted(entries,key=lambda x:(-x[1].score,x[2]))
     novel = [key for key,sig,_ in ordered if sig.new and not sig.verified]
@@ -341,6 +355,9 @@ def arrange(entries):
         if len(result)%5 == 4:
             other = next((n for n in novel if n not in placed),None)
             if other:
+                # 仅标记确实被提前的候选，不能根据筛选后的显示序号猜测。
+                if promoted is not None and other != key:
+                    promoted.add(other)
                 result.append(other)
                 placed.add(other)
                 if other==key:
@@ -350,7 +367,17 @@ def arrange(entries):
     return result
 
 
-def order_growth(rows, days, *, signals, now):
+def score_parts(score, demand, sig, delta):
+    """按实际贡献展示到十分位。把舍入余数分给小数余量最大的分项，使合计等于展示总分。"""
+    raw = [10*demand, *(10*x*delta/(delta+4) for x in sig.parts)]
+    points = [int(x) for x in raw]
+    remaining = round(10*score)-sum(points)
+    for i in sorted(range(5), key=lambda i:raw[i]-points[i], reverse=True)[:remaining]:
+        points[i] += 1
+    return [x/10 for x in points]
+
+
+def order_growth(rows, days, *, signals, now, scores=None):
     """只重排普通列表可比的正增长商品。原始读数及重点观察使用的数组保持原样。"""
     def bucket(row):
         change = row['change'].get('want_count')
@@ -359,27 +386,39 @@ def order_growth(rows, days, *, signals, now):
         # 完整时段同组，短观测只与相同小时跨度比较。入库至今使用实测累计净增。
         return heat.change_order(change,days)[:2] if days else ('entry',)
 
+    window = scores.setdefault(str(days or 'entry'), {}) if scores is not None else None
     ordered = []
     for group, matches in groupby(rows, key=bucket):
         batch = list(matches)
-        if group is None or len(batch) < 2:
+        if group is None:
             ordered.extend(batch)
             continue
         # 输入已按净增降序。同组最高值用于压缩极端增量，小样本不放大微弱增长。
-        scale = math.log1p(max(40, batch[0]['change']['want_count']['delta']))
+        peak = batch[0]['change']['want_count']['delta']
+        scale = math.log1p(max(40, peak))
         by_id = {}
         entries = []
         for index, row in enumerate(batch):
             key = row['item']
             by_id[key] = row
             change = row['change']['want_count']
-            sig = signals.get(key) if 0 <= now-change['to'] <= heat.FRESH else None
+            fresh = 0 <= now-change['to'] <= heat.FRESH
+            sig = signals.get(key) if fresh else None
             sig = sig or Signal()
             # 少数新增想要容易受偶然波动影响。净增四个时采用一半旁证分，单次新增不占探索位。
             delta = change['delta']
-            score = 25 * math.log1p(delta) / scale + sig.support * delta / (delta + 4)
+            demand = 25 * math.log1p(delta) / scale
+            score = demand + sig.support * delta / (delta + 4)
+            if window is not None:
+                window[key] = dict(total=round(10*score)/10, points=score_parts(score,demand,sig,delta), peak=peak)
+                if not fresh:
+                    window[key]['stale'] = True
             entries.append((key, replace(sig, score=score, new=sig.new and delta>=2), index))
-        ordered.extend(by_id[key] for key in arrange(entries))
+        promoted = set()
+        ordered.extend(by_id[key] for key in arrange(entries, promoted=promoted))
+        if window is not None:
+            for key in promoted:
+                window[key]['explore'] = True
     return ordered
 
 
@@ -387,13 +426,24 @@ def recent_growth(conn, uid, opts, now, database):
     """与复查共享本地实测样本，读取时计算一次，部分复查也能立即反映在排序中。"""
     series = heat.recent_samples(conn,uid,now)
     rank = None
+    scores = {}
     if opts['sort'] == 'want_count' and series:
         # 历史和主动导入不受新采集的限价约束。只有核验过的网盘商品参与市场评分。
         signals = market(conn,uid,dict(opts,minimum='',maximum=''),now,shop(database,uid,now),
                          series=series,per_item=True)
-        rank = partial(order_growth, signals=signals, now=now)
-    return heat.state(conn,uid,now,opts['minimum'],opts['maximum'],opts['sort'],
-                      series=series,rank_growth=rank)
+        rank = partial(order_growth, signals=signals, now=now, scores=scores)
+    history = heat.state(conn,uid,now,opts['minimum'],opts['maximum'],opts['sort'],
+                         series=series,rank_growth=rank)
+    if scores:
+        # 数值只取排序用的同一快照。按商品 ID 共用一次佐证，避免四个窗口重复传输。
+        used = {k for window in scores.values() for k,detail in window.items() if not detail.get('stale')}
+        history['growth_scores'] = scores
+        history['growth_evidence'] = {
+            k:dict(topic=s.label,sellers=s.sellers,measured=s.measured,rising=s.rising,
+                   verified=bool(s.verified),new=s.new,paired=s.paired,faster=s.faster,
+                   tested=s.tested,sold=s.sold,paid=s.paid)
+            for k,s in signals.items() if k in used}
+    return history
 
 
 def prioritize(conn, uid, opts, now, shop):

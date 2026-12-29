@@ -255,8 +255,10 @@ it('仅看重点观察在净增相同时优先展示导入待发布商品，默�
  expect(history.windows['1'].map(/* 输入快照没有被观察排序原地修改。 */item=>item.item)).toEqual(rows.map(/* 原始商品 ID 仍按服务端顺序保存。 */item=>item.item));
 });
 
-it('9 日至 15 日的六天差值不能显示为一天净增',()=>{
+it('9 日至 15 日的六天差值不能显示为一天净增',/* 拦截跨时段的历史响应。 */()=>{
+ /** 起点和终点相距六天。 */
  const product={...row(500006),change:{want_count:{from:1796788800,to:1797307200,delta:999}}};
+ /** 接口将其错误归入一天窗口。 */
  const history:HeatHistory={enabled:false,watched:[],history_ids:{'1':[product.item]},windows:{'1':[product]}};
  render(<HeatTrends history={history} busy={false} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
  expect(screen.queryByText('+999')).toBeNull();
@@ -272,7 +274,9 @@ it('仅看未发布先筛选再分页，随窗口和发布结果更新，可叠�
   history_ids:{'1':rows.map(r=>r.item),'3':rows.map(r=>r.item),'7':rows.map(r=>r.item)}};
  /** 前三件已发布，余下十二件中一件零增长、一件负增长。 */
  const props={history,busy:false,publishedItems:new Set(['800000','800001','800002']),onWatch:vi.fn(),onPause:vi.fn(),onReview:vi.fn()};
+ /** 复用当前窗口模拟目标账号更新。 */
  const {rerender}=render(<HeatTrends {...props}/>);
+ /** 未发布状态按所选账号过滤。 */
  const filter=screen.getByRole('checkbox',{name:'仅看未发布'}) as HTMLInputElement;
  expect(filter.checked).toBe(false);
  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
@@ -404,4 +408,64 @@ it('数据量大时三天、七天、入库累计和重点观察仍使用对应�
  expect(screen.getByText('+59')).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'近 24 小时'}));
  expect(screen.getByText('+98')).toBeTruthy();
+});
+
+/** 复用真实分项结构，校验商品 ID、时段与显示模式共同决定是否有说明。 */
+it('未发布筛选保留探索标记，分数不会串到其他窗口或重点观察',()=>{
+ /** 已发布商品排在未发布商品前面。 */
+ const first=row(870001,15),second=row(870002,6);
+ /** 三天快照缺省日窗口评分时不得回退到一天分数。 */
+ const history:HeatHistory={enabled:true,watched:[second.item],windows:{'1':[first,second],'3':[second]},
+  history_ids:{'1':[first.item,second.item],'3':[second.item]},metric:'want_count',
+  growth_scores:{'1':{[first.item]:{total:18.2,peak:15,points:[18.2,0,0,0,0]},
+   [second.item]:{total:25.1,points:[13.2,0,0,3.6,8.3],peak:15,explore:true}}},
+  growth_evidence:{[second.item]:{topic:'学习课件',new:true,verified:false,measured:1,sellers:1,rising:1,paired:0,faster:0,paid:3,sold:1,tested:2}}};
+ render(<HeatTrends history={history} publishedItems={new Set([first.item])} busy={false} onWatch={vi.fn()} onPause={vi.fn()} onReview={vi.fn()}/>);
+ fireEvent.click(screen.getByLabelText('仅看未发布'));
+ /** 未发布筛选后只剩一个商品，仍保留后端探索原因。 */
+ const detail=screen.getByRole('button',{name:/选品评分/});
+ expect(detail.textContent).toContain('25.1');
+ expect(detail.textContent).toContain('新品探索');
+ expect(detail.textContent).toContain('同类有成交');
+ expect(detail.textContent).not.toContain('新方向');
+ expect(detail.getAttribute('aria-expanded')).toBe('false');
+ fireEvent.click(detail);
+ expect(detail.getAttribute('aria-expanded')).toBe('true');
+ expect(screen.getByText(/近 30 天同类 3 单/)).toBeTruthy();
+ expect(screen.getByText('8.3 / 15')).toBeTruthy();
+ expect(screen.getByText(/新品探索让这件商品提前/)).toBeTruthy();
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ expect(screen.queryByText(/选品评分|提前展示/)).toBeNull();
+ expect(screen.getByText(/按想要净增从高到低排列/)).toBeTruthy();
+ fireEvent.click(screen.getByLabelText(/^仅看重点观察/));
+ fireEvent.click(screen.getByText('近 3 天'));
+ expect(screen.queryByText(/选品评分/)).toBeNull();
+ fireEvent.click(screen.getByText('近 24 小时'));
+ expect(screen.getByRole('button',{name:/选品评分/}).getAttribute('aria-expanded')).toBe('false');
+});
+
+/** 旧响应、零净增、过期累计、收藏和浏览不能误用近期的成交及多卖家分数。 */
+it('只给有效的正向想要增量展示本时段的评分',()=>{
+ /** 同一来源在不同窗口的时效性相互独立。 */
+ const product={...row(870003,9),collected_at:1699913600},flat=row(870004,0);
+ /** 两个窗口故意共用原始数据来检查说明的隔离。 */
+ const history:HeatHistory={enabled:true,watched:[],windows:{'1':[product,flat]},entry_rows:[product],
+  history_ids:{'1':[flat.item,product.item],entry:[product.item]},
+  growth_scores:{'1':{[product.item]:{total:21,peak:10,points:[15,2,4,0,0]},[flat.item]:{total:1,peak:10,points:[1,0,0,0,0]}},
+   entry:{[product.item]:{total:15,peak:10,points:[15,0,0,0,0],stale:true}}},
+  growth_evidence:{[product.item]:{topic:'同类样本',sellers:4,measured:3,rising:2,verified:true,new:false,paired:0,faster:0,tested:0,sold:0,paid:0}}};
+ /** 切换指标沿用同一页面状态。 */
+ const props={busy:false,onWatch:vi.fn(),onPause:vi.fn(),onReview:vi.fn()};
+ /** 验证用户主动切换的统计指标。 */
+ const {rerender}=render(<HeatTrends {...props} history={history}/>);
+ fireEvent.click(screen.getByRole('button',{name:/选品评分.*多卖家验证/}));
+ expect(screen.getByText(/3 家中有 2 家同步升温/)).toBeTruthy();
+ fireEvent.click(screen.getByText('入库至今'));
+ fireEvent.click(screen.getByRole('button',{name:/选品评分.*仅需求分/}));
+ expect(screen.getByText(/最近读数超过/)).toBeTruthy();
+ expect(screen.queryByText(/同步升温/)).toBeNull();
+ for(const metric /* 分别检查收藏和浏览的实测排序。 */ of ['collect_count','browse_count'] as const){
+  rerender(<HeatTrends {...props} history={{...history,metric}}/>);
+  expect(screen.queryByText(/选品评分/)).toBeNull();
+ }
 });

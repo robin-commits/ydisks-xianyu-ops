@@ -1,5 +1,6 @@
 import {useState,type ReactNode} from 'react';
 import {ExternalLink} from 'lucide-react';
+import GrowthScoreLine,{type GrowthScore,type GrowthEvidence} from './GrowthScore';
 
 /** 指标顺序与想要、收藏、浏览的业务优先级一致。 */
 const labels = {want_count:'想要', collect_count:'收藏', browse_count:'浏览'} as const;
@@ -69,6 +70,10 @@ export type HeatHistory = {
  }>;
  /** 各窗口合格历史记录与分享导入商品去重后的排序 ID，共用 windows 中的快照。 */
  history_ids?:Record<string,string[]>;
+ /** 各窗口正增长商品的选品评分，按商品 ID 查找。 */
+ growth_scores?:Record<string,Record<string,GrowthScore>>;
+ /** 各窗口共享的卖家和店铺成交汇总。 */
+ growth_evidence?:Record<string,GrowthEvidence>;
  /** 入库累计变化按主指标排序，标题和图片复用日窗口的同一商品。 */
  entry_rows?:Array<Pick<Row,'item'|'change'> & Partial<Pick<Row,'at'|'counts'>>>;
  /** 大列表复用日窗口的商品资料，按各时间段独立的顺序和实测净增显示。 */
@@ -215,6 +220,8 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
    if(a!==b)return a==null?1:b==null?-1:b-a;
    return Number(priorityItems?.has(right.item)??false)-Number(priorityItems?.has(left.item)??false);
   }):historical;
+ /** 重点观察、收藏和浏览沿用净增排序，旧版快照不显示评分。 */
+ const scores=!onlyWatched&&metric==='want_count'?history.growth_scores?.[days]:undefined;
  /** 先按目标账号过滤，再计算覆盖数和分页，保留原有排序。 */
  const rows=onlyUnpublished?candidates.filter(/* 仅排除已确认成功的商品。 */row=>!publishedItems?.has(row.item)):candidates;
  /** 数据刷新缩短末页时派生安全页码，不增加额外请求。 */
@@ -254,9 +261,9 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
   {!!history.pending&&<p className="text-xs text-amber-700">{running?'待处理':'下次优先补查'} {history.pending} 件{!onlyWatched&&!sinceEntry&&' · 完整跨度优先，短期变化单独排序'}</p>}
   {review&&<p className="text-xs text-slate-600" role="status">最近复查提交时间　<strong>{clock.format(review.created*1000)}</strong>　{review.message||(running?'已入队或正在核验':'已完成')}</p>}
   {onlyWatched?<p className="text-xs text-slate-500">重点观察{onlyUnpublished?'中未发布':''}共 {rows.length} 件，按{labels[metric]}净增从高到低排列，暂无可比数据的排在最后。</p>:
-   coverage&&<p className="text-xs text-slate-500">历史采集与已导入{onlyUnpublished?'中未发布':''}共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。{sinceEntry?'净增从入库后各项首次有效读数算到最近一次读数。':'净增按下方对比起点和终点计算。'}</p>}
+   coverage&&<p className="text-xs text-slate-500">历史采集与已导入{onlyUnpublished?'中未发布':''}共 {coverage.total} 件，具备本窗口可比数据 {coverage.comparable} 件，升温 {coverage.rising} 件。{sinceEntry?'净增从入库后各项首次有效读数算到最近一次读数。':'净增按下方对比起点和终点计算。'}{scores&&'仅对想要净增为正的商品评分。'}</p>}
   {!rows.length?<p className="py-5 text-sm text-slate-500">{onlyUnpublished?'当前筛选条件下暂无未发布商品。':onlyWatched?'暂无重点观察商品。':'暂无符合采集条件的历史商品或已导入商品。'}</p>:
-   <ul className="mt-3 divide-y">{/* 每页保持真实净增排序，序号在分页间连续。 */}{pageRows.map(/* 商品和页内下标共同确定行内容与序号。 */(row,index)=>{
+   <ul className="mt-3 divide-y">{/* 每页保留当前视图的排序，序号在分页间连续。 */}{pageRows.map(/* 商品和页内下标共同确定行内容与序号。 */(row,index)=>{
     /** 当前商品的观察关系由完整服务端快照派生。 */
     const watched=history.watched.includes(row.item);
     /** 实际对比区间只依赖商品读数，后续任务排队时仍显示原区间。 */
@@ -266,6 +273,9 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
      const value=measured(row,key);
      if(value)changes[key]=value;
     }
+    /** 筛选、分页与切换窗口都不能串用其他商品的评分。 */
+    const score=scores?.[row.item];
+    /** 各指标共用或单独展示对比时间。 */
     const periods=comparisonPeriods(changes);
     /** 没有可比区间时也可展示最近取得指标的时间。 */
     const result=history.progress?.[row.item];
@@ -284,6 +294,7 @@ export default function HeatTrends({history,priorityItems,publishedItems,busy,re
         <strong title={change?clock.format(change.from*1000)+' 至 '+clock.format(change.to*1000):undefined} className={change&&change.delta>0?'text-emerald-700':'text-slate-800'}>{change?(change.delta>0?'+':'')+change.delta.toLocaleString('zh-CN'):'数据不足'}</strong>
         <div className="text-xs text-slate-500">{count==null?'未采到':'累计 '+count.toLocaleString('zh-CN')}</div></div>
       })}</div>
+      {score&&changes.want_count&&changes.want_count.delta>0&&<GrowthScoreLine key={days} score={score} evidence={history.growth_evidence?.[row.item]} delta={changes.want_count.delta}/>}
       {(row.category||row.file_evidence)&&<p className="mt-1 text-xs text-slate-500">{row.category&&'闲鱼商品分类 · '+row.category+'　'}{row.file_evidence&&'卖家描述含「'+row.file_evidence+'」'}</p>}
       {periods.map(/* 共用读数的指标合并展示，各自的跨度与服务端排序口径一致。 */period=>{
        /** 当前组的真实秒差，所选窗口仅用于判断短期变化。 */
