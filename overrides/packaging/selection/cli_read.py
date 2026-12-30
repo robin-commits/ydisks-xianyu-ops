@@ -91,7 +91,7 @@ def scoped_storage_state(state):
                          and allowed(urlsplit(row.get('origin', '')).hostname or '')])
 
 
-async def query_cards(open_page, queries, home):
+async def query_cards(open_page, *, queries, home):
     """只读取同域搜索首屏。无结果时不把推荐卡片当作该主题的需求。"""
     from urllib.parse import quote, parse_qs
     if not isinstance(queries,list) or len(queries)>2 or any(
@@ -227,7 +227,7 @@ async def read(job):
             view._view_result=with_metrics
             view.goofish_page = goofish_page
             if job["mode"] == 'recommendations':
-                # 仅读取首页已渲染的商品链接，不翻页、不触发关键词搜索。
+                # 先读取首页首屏，再按任务指定的卖家和主题增补去重后的商品。
                 async with goofish_page() as page:
                     response=await page.goto('https://www.goofish.com/',wait_until='domcontentloaded')
                     if response and response.status in (401,403,429):
@@ -242,9 +242,9 @@ async def read(job):
                         alt:a.querySelector('img')?.alt||''}))""")
                     result = dict(rows=cards_from_links(raw),stopped=None)
                 if job.get('explore'):
-                    await expand_cards(goofish_page, result['rows'], job['explore'])
+                    await expand_cards(goofish_page, home=result['rows'], explore=job['explore'])
                 if job.get('queries'):
-                    await query_cards(goofish_page, result['rows'], job['queries'])
+                    await query_cards(goofish_page, queries=job['queries'], home=result['rows'])
             elif job["mode"] == 'detail_batch':
                 result = await read_batch(job)
                 complete = complete and not result['stopped'] and len(result['rows']) == len(job['ids'])

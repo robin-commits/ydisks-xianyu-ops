@@ -140,6 +140,33 @@ class BrowserSessionTests(unittest.IsolatedAsyncioTestCase):
                 await self.reader.expand_cards(None,[],seeds)
             self.assertEqual(fetch.await_count,2)
 
+    async def test_recommendations_combine_home_seller_related_and_search(self):
+        paths=[]
+        tab=MagicMock()
+        tab.frames=[]
+        tab.close=AsyncMock()
+        links=tab.locator.return_value
+        links.first.wait_for=AsyncMock()
+        links.inner_text=AsyncMock(return_value='匹配的商品')
+        async def goto(url,**kwargs):
+            tab.url=url
+            paths.append(self.reader.urlsplit(url).path)
+            ids=['100002',str(100001+len(paths))]
+            links.evaluate_all=AsyncMock(return_value=[
+                dict(url='https://www.goofish.com/item?id='+k,text='天文课件 ¥1') for k in ids])
+            return types.SimpleNamespace(status=200)
+        tab.goto=goto
+        self.context.new_page=AsyncMock(return_value=tab)
+        job=self.job(mode='recommendations',explore=[dict(seller='330001',item='100001')],
+                     queries=['天文课件','地理课件'])
+        with patch.object(self.reader.asyncio,'sleep',new_callable=AsyncMock):
+            result=await self.reader.read(job)
+        self.assertEqual(paths,['/','/personal','/item','/search','/search'])
+        self.assertIsNone(result['stopped'])
+        self.assertEqual([r['item_id'] for r in result['rows']],['100002','100003','100004','100005','100006'])
+        self.assertEqual([r.get('origin','home') for r in result['rows']],['home','seller','related','query','query'])
+        self.assertEqual([r.get('lead') for r in result['rows']],[None,'330001','330001',None,None])
+
     async def test_topic_search_stays_on_platform_and_preserves_verified_stops(self):
         urls=[]
         tab=MagicMock()
@@ -160,23 +187,23 @@ class BrowserSessionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.reader.asyncio,'sleep',new_callable=AsyncMock):
             for bad in (['https://example.org/'],['测试资料1234567'],['天文课件']*3):
                 with self.assertRaises(ValueError):
-                    await self.reader.query_cards(page,bad,home)
+                    await self.reader.query_cards(page,queries=bad,home=home)
             self.assertFalse(urls)
-            await self.reader.query_cards(page,['天文课件','地理课件'],home)
+            await self.reader.query_cards(page,queries=['天文课件','地理课件'],home=home)
             self.assertEqual([r['item_id'] for r in home],['123456','876543'])
             self.assertEqual(home[-1]['origin'],'query')
             self.assertEqual(len(urls),2)
             self.assertTrue(all(x.startswith('https://www.goofish.com/search?q=') for x in urls))
             links.inner_text=AsyncMock(return_value='暂无相关结果')
             empty=[]
-            await self.reader.query_cards(page,['天文课件'],empty)
+            await self.reader.query_cards(page,queries=['天文课件'],home=empty)
             self.assertFalse(empty)
             links.inner_text=AsyncMock(return_value='安全验证')
             with self.assertRaises(self.reader.PlatformStop):
-                await self.reader.query_cards(page,['天文课件','地理课件'],empty)
+                await self.reader.query_cards(page,queries=['天文课件','地理课件'],home=empty)
             self.assertEqual(len(urls),4)
             tab.goto=AsyncMock(return_value=types.SimpleNamespace(status=429))
             with self.assertRaises(self.reader.PlatformStop) as err:
-                await self.reader.query_cards(page,['天文课件','地理课件'],empty)
+                await self.reader.query_cards(page,queries=['天文课件','地理课件'],home=empty)
             self.assertEqual(err.exception.code,'RATE_LIMITED')
             self.assertEqual(tab.goto.await_count,1)

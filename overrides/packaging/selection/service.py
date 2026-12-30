@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from contextlib import closing, contextmanager
 import sitewide
 import sample_board
+import resource_match
 import heat_history
 import trials
 import today
@@ -255,6 +256,35 @@ def listing_results(conn, uid):
     return listings
 
 
+def visible_listings(conn, uid):
+    """仅给选品页面补充同款的发布状态，不写发布关联、试卖归因或历史保护。"""
+    listings = listing_results(conn, uid)
+    published = [r for r in listings if r.get('row_status') == 'success' and r.get('target_item')]
+    if not published:
+        return listings
+    direct = {(r['item'], r['target']) for r in listings}
+    keys = {}
+    for item, title, description in conn.execute("""
+            SELECT p.item,json_extract(p.body,'$.title'),json_extract(p.body,'$.description')
+            FROM products p WHERE p.uid=? AND (p.imported=1
+              OR EXISTS (SELECT 1 FROM sample_visible_history h WHERE h.uid=p.uid AND h.item=p.item)
+              OR EXISTS (SELECT 1 FROM listings l WHERE l.uid=p.uid AND l.item=p.item))""", (uid,)):
+        key = resource_match.publication_key(title, description)
+        if key:
+            keys[item] = key
+    matches = {}
+    for row in published:
+        key = keys.get(row['item'])
+        if key:
+            matches.setdefault(key, {}).setdefault(row['target'], []).append(row)
+    for item, key in keys.items():
+        for target, sources in matches.get(key, {}).items():
+            # 明确关联（包括失败和处理中）优先。有多个不同目标商品时不猜测链接。
+            if (item, target) not in direct and len({r['target_item'] for r in sources}) == 1:
+                listings.append(dict(sources[0], item=item))
+    return listings
+
+
 def protected_history(conn, uid):
     """任一同用户、同目标账号的单商品批次成功即保护来源，明确失败的记录仍按原规则处理。"""
     try:
@@ -295,7 +325,7 @@ def state(conn,uid,page=1):
                         if (evidence := cloud_delivery_evidence(item))],
                 snapshot=metadata,
                 imports=[dict(json.loads(r['body']),collected_at=r['collected_at']) for r in conn.execute('SELECT body,collected_at FROM products WHERE uid=? AND imported=1 ORDER BY rowid DESC LIMIT 100',(uid,))],
-                listings=listing_results(conn,uid),heat_history=opportunity.recent_growth(conn,uid,sample_opts,int(time.time()),PUBLISH_DATABASE))
+                listings=visible_listings(conn,uid),heat_history=opportunity.recent_growth(conn,uid,sample_opts,int(time.time()),PUBLISH_DATABASE))
     # 旧任务日志保留原文，展示本轮摘要时与升级后重新核对的入榜数一致。
     board,job=result['sample_board'],result['sample_job']
     if (job and job['state'] in ('done','partial') and board['collection_counts']

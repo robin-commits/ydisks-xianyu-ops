@@ -34,6 +34,21 @@ def title_key(item, *, detailed=False):
     return title
 
 
+# 同款发布状态单独核验。只忽略明确的促销和发货措辞，不放宽采集去重。
+LISTING_BOILERPLATE = re.compile(r'大优惠|(?:(?:夸克|百度|夸|度)(?:网|云)?盘){1,2}发货')
+
+
+def publication_key(title, description):
+    """完整标题和足够长的正文必须同时相同，不能只凭同名、主题或热度推断。"""
+    key = title_key({'title': LISTING_BOILERPLATE.sub('', title or '')})
+    if not key or not description:
+        return None
+    detail = normalize(LISTING_BOILERPLATE.sub('', description)).removeprefix(key)
+    if len(detail) < 60:
+        return None
+    return key, detail
+
+
 def grams(text, size):
     return {text[i:i+size] for i in range(len(text)-size+1)}
 
